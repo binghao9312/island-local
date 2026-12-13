@@ -26,15 +26,27 @@
 
 import { createHash } from 'crypto';
 import { EventEmitter } from 'events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, type renameSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GWS_VERSION, GwsInstallError, installGws, managedGwsBinaryPath } from '../gwsInstaller';
 import type { GwsInstallProgress } from '../../../shared/gwsInstallTypes';
 
-const io = vi.hoisted(() => ({ spawn: vi.fn() }));
+const io = vi.hoisted(() => ({
+  spawn: vi.fn(),
+  renameSync: vi.fn<typeof renameSync>(),
+  actualRenameSync: null as typeof renameSync | null,
+}));
 vi.mock('child_process', () => ({ spawn: io.spawn }));
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>();
+  io.actualRenameSync = actual.renameSync;
+  return {
+    ...actual,
+    renameSync: (oldPath: Parameters<typeof renameSync>[0], newPath: Parameters<typeof renameSync>[1]) => io.renameSync(oldPath, newPath),
+  };
+});
 
 const ARCHIVE = Buffer.from('fake gws archive');
 const SHA256 = createHash('sha256').update(ARCHIVE).digest('hex');
@@ -68,7 +80,7 @@ function fakeProcess(behavior: ProcessBehavior, args: string[]) {
     if (behavior.writeBinary) {
       const destination = args.includes('-C')
         ? args[args.indexOf('-C') + 1]
-        : /-DestinationPath '([^']+)'/.exec(args[args.length - 1])?.[1] ?? '';
+        : /-DestinationPath '((?:[^']|'')+)'/.exec(args[args.length - 1])?.[1]?.replace(/''/g, "'") ?? '';
       writeFileSync(join(destination, behavior.writeBinary), 'binary');
     }
     if (behavior.stderr) child.stderr.emit('data', Buffer.from(behavior.stderr));
@@ -94,6 +106,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'gws-installer-test-'));
   behaviors = [{ writeBinary: 'gws.exe' }, { code: 0 }];
   io.spawn.mockReset().mockImplementation((...[, args]: [string, string[]]) => fakeProcess(behaviors.shift() ?? {}, args));
+  io.renameSync.mockReset().mockImplementation((oldPath, newPath) => io.actualRenameSync!(oldPath, newPath));
 });
 
 afterEach(() => {
@@ -220,5 +233,47 @@ describe('installGws', () => {
     behaviors = [{ error: new Error('spawn powershell.exe ENOENT') }];
     const spawnError = await installGws({ dir, fetch: fakeFetch(), platform: 'win32', arch: 'x64' }).catch((e: unknown) => e);
     expect(spawnError).toEqual(new GwsInstallError('extract', 'powershell.exe failed to start: spawn powershell.exe ENOENT'));
+  });
+
+  it('enforces terminating PowerShell errors and escapes apostrophes in paths', async () => {
+    const quotedDir = join(dir, "O'Reilly & Co");
+    mkdirSync(quotedDir);
+
+    const binary = await installGws({ dir: quotedDir, fetch: fakeFetch(), platform: 'win32', arch: 'x64' });
+
+    expect(existsSync(binary)).toBe(true);
+    const command = (io.spawn.mock.calls[0][1] as string[]).at(-1) ?? '';
+    expect(command).toContain("$ErrorActionPreference = 'Stop';");
+    expect(command).toContain('-ErrorAction Stop');
+    expect(command).toContain("O''Reilly & Co");
+  });
+
+  it('keeps the existing install intact when backing up bin fails', async () => {
+    const existingBin = join(dir, 'bin');
+    mkdirSync(existingBin);
+    writeFileSync(join(existingBin, 'gws.exe'), 'old');
+    io.renameSync.mockImplementationOnce(() => {
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    });
+
+    await expect(installGws({ dir, fetch: fakeFetch(), platform: 'win32', arch: 'x64' })).rejects.toThrow('EBUSY');
+    expect(readFileSync(join(existingBin, 'gws.exe'), 'utf-8')).toBe('old');
+    expect(readdirSync(dir)).toEqual(['bin']);
+  });
+
+  it('restores the backed-up bin directory if moving staging into place fails', async () => {
+    const existingBin = join(dir, 'bin');
+    mkdirSync(existingBin);
+    writeFileSync(join(existingBin, 'gws.exe'), 'old');
+    let calls = 0;
+    io.renameSync.mockImplementation((oldPath, newPath) => {
+      calls += 1;
+      if (calls === 2) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+      io.actualRenameSync!(oldPath, newPath);
+    });
+
+    await expect(installGws({ dir, fetch: fakeFetch(), platform: 'win32', arch: 'x64' })).rejects.toThrow('EPERM');
+    expect(readFileSync(join(existingBin, 'gws.exe'), 'utf-8')).toBe('old');
+    expect(readdirSync(dir)).toEqual(['bin']);
   });
 });

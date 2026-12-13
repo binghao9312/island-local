@@ -171,19 +171,20 @@ export type GwsLoginResult = 'opened' | 'missing' | 'unsupported';
 
 /**
  * 在新的可见控制台窗口中运行 `gws auth login`，让用户可在其中操作权限选择与浏览器授权。
- * @description 参数以原样字符串传给 cmd.exe（windowsVerbatimArguments），避免 Node 对空标题 "" 做二次转义；
- * 外层额外一对引号由 cmd /k 剥离，从而兼容含空格的路径。不会等待登录完成。
+ * @description 通过环境变量 `EISLAND_GWS_BIN` 传递可执行文件路径，并配合 `/d /v:off` 与原样参数（windowsVerbatimArguments），
+ * 避免路径中的空格、&、'、%、!、^ 或中文字符被 cmd.exe 误解析或截断。不会等待登录完成。
  * @returns 'opened' 已打开登录窗口；'missing' 未找到 gws；'unsupported' 非 Windows 平台
  */
 export function openGwsLoginTerminal(): GwsLoginResult {
   if (process.platform !== 'win32') return 'unsupported';
   const bin = resolveGwsBinary();
   if (!bin) return 'missing';
-  const child = spawn('cmd.exe', ['/c', `start "" cmd.exe /k ""${bin}" auth login"`], {
+  const child = spawn('cmd.exe', ['/d', '/c', 'start "" cmd.exe /d /v:off /k ""^%EISLAND_GWS_BIN^%" auth login"'], {
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
     windowsVerbatimArguments: true,
+    env: { ...process.env, EISLAND_GWS_BIN: bin },
   });
   // 未监听的 error 事件会让主进程抛出未捕获异常，这里只记录日志。
   child.on('error', (error) => console.error('[gws] failed to open login terminal:', error.message));

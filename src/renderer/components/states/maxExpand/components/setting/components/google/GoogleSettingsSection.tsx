@@ -67,6 +67,14 @@ export function GoogleSettingsSection(): ReactElement {
   const [installCount, setInstallCount] = useState(0);
   /** 本次打开设置页是否已自动尝试过安装，避免失败后反复下载 */
   const autoInstallTriedRef = useRef(false);
+  /** 组件是否仍处于挂载状态，防止异步回调在卸载后写入状态 */
+  const mountedRef = useRef(true);
+  /** 状态检查请求序号，丢弃乱序返回 */
+  const statusRequestIdRef = useRef(0);
+  /** 本地安装中标记，防止并发触发 */
+  const installingRef = useRef(false);
+  /** 最近一次收到的安装进度，用于切换页签重挂载时同步显示 */
+  const latestProgressRef = useRef<GwsInstallProgress | null>(null);
 
   const statusText: Record<GoogleLoginStatus, string> = {
     checking: t('settings.google.status.checking', { defaultValue: '检查中…' }),
@@ -78,31 +86,47 @@ export function GoogleSettingsSection(): ReactElement {
 
   /** 重新查询 gws 可用性与登录状态 */
   const checkStatus = useCallback((): void => {
+    const requestId = statusRequestIdRef.current + 1;
+    statusRequestIdRef.current = requestId;
     setStatus('checking');
     window.api.gcalStatus().then((result) => {
+      if (!mountedRef.current || statusRequestIdRef.current !== requestId) return;
       setClientConfigured(!result.ok || result.data.clientConfigured !== false);
       if (!result.ok) setStatus('error');
       else if (!result.data.available) setStatus('missing');
       else {
         setStatus(result.data.loggedIn ? 'loggedIn' : 'notLoggedIn');
-        setInstall((current) => (current.state === 'failed' ? { state: 'idle' } : current));
+        if (!installingRef.current) {
+          latestProgressRef.current = null;
+          setInstall((current) => (current.state === 'idle' ? current : { state: 'idle' }));
+        }
       }
-    }).catch(() => setStatus('error'));
+    }).catch(() => {
+      if (!mountedRef.current || statusRequestIdRef.current !== requestId) return;
+      setStatus('error');
+    });
   }, []);
 
   /** 下载并安装 gws；成功后重新检查状态，失败时保留原因供重试 */
-  const startInstall = useCallback((): void => {
+  const startInstall = useCallback((initialProgress: GwsInstallProgress | null = null): void => {
+    if (installingRef.current) return;
+    installingRef.current = true;
+    latestProgressRef.current = initialProgress;
     const run = async (): Promise<void> => {
-      setInstall({ state: 'running', progress: null });
+      setInstall({ state: 'running', progress: initialProgress });
       try {
         const result = await window.api.googleInstallGws();
+        if (!mountedRef.current) return;
         if (!result.ok) {
           setInstall({ state: 'failed', code: result.code, detail: result.detail });
           return;
         }
       } catch {
-        setInstall({ state: 'failed', code: 'unknown', detail: '' });
+        if (mountedRef.current) setInstall({ state: 'failed', code: 'unknown', detail: '' });
         return;
+      } finally {
+        installingRef.current = false;
+        latestProgressRef.current = null;
       }
       setInstall({ state: 'idle' });
       setLoginResult(null);
@@ -118,29 +142,49 @@ export function GoogleSettingsSection(): ReactElement {
     const run = async (): Promise<void> => {
       try {
         const result = await window.api.googleOpenLogin();
+        if (!mountedRef.current) return;
         setLoginResult(result);
-        if (result === 'missing') startInstall();
+        if (result === 'missing') startInstall(latestProgressRef.current);
       } catch {
-        setStatus('error');
+        if (mountedRef.current) setStatus('error');
       }
     };
     // eslint-disable-next-line @typescript-eslint/no-floating-promises -- 登录调用异常已在 run 内捕获
     run();
   }, [startInstall]);
 
+  /** 手动重试安装 gws（避免把按钮点击事件传入 startInstall） */
+  const handleRetryInstall = useCallback((): void => {
+    startInstall();
+  }, [startInstall]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   useEffect(() => {
     checkStatus();
   }, [checkStatus]);
 
-  useEffect(() => window.api.onSettingsChanged((channel, value) => {
-    if (channel !== GWS_INSTALL_PROGRESS_CHANNEL) return;
-    setInstall((current) => (current.state === 'running' ? { state: 'running', progress: value as GwsInstallProgress } : current));
-  }), []);
+  useEffect(() => {
+    const unsubscribe = window.api.onSettingsChanged((channel, value) => {
+      if (channel !== GWS_INSTALL_PROGRESS_CHANNEL || !mountedRef.current) return;
+      const progress = value as GwsInstallProgress;
+      latestProgressRef.current = progress;
+      setInstall((current) => (current.state === 'running' ? { state: 'running', progress } : current));
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (status !== 'missing' || autoInstallTriedRef.current) return;
     autoInstallTriedRef.current = true;
-    startInstall();
+    startInstall(latestProgressRef.current);
   }, [status, startInstall]);
 
   /**
@@ -205,15 +249,15 @@ export function GoogleSettingsSection(): ReactElement {
                   {t(INSTALL_ERROR_KEYS[install.code])}
                   {install.detail ? ` (${install.detail})` : ''}
                 </span>
-                <button type="button" className="settings-user-secondary-btn" onClick={startInstall}>
+                <button type="button" className="settings-user-secondary-btn" onClick={handleRetryInstall}>
                   {t('settings.google.install.retry', { defaultValue: '重试' })}
                 </button>
               </div>
             )}
           </div>
 
-          <GmailReminderCard key={installCount} />
-          <GoogleCalendarSyncCard key={installCount} />
+          <GmailReminderCard key={`gmail-${installCount}`} />
+          <GoogleCalendarSyncCard key={`gcal-${installCount}`} />
         </div>
       </div>
     </div>

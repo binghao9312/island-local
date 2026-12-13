@@ -32,6 +32,7 @@ const api = vi.hoisted(() => ({
   googleInstallGws: vi.fn(),
   onSettingsChanged: vi.fn(),
   progressListener: null as ((channel: string, value: unknown) => void) | null,
+  unsubscribe: vi.fn(),
 }));
 
 vi.hoisted(() => {
@@ -60,11 +61,12 @@ async function mount(status: unknown) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  api.progressListener = null;
   api.googleOpenLogin.mockResolvedValue('opened');
   api.googleInstallGws.mockResolvedValue({ ok: true });
   api.onSettingsChanged.mockImplementation((listener: (channel: string, value: unknown) => void) => {
     api.progressListener = listener;
-    return () => {};
+    return api.unsubscribe;
   });
 });
 
@@ -192,5 +194,111 @@ describe('GoogleSettingsSection', () => {
     const updated = text(render(GoogleSettingsSection));
     expect(updated).toContain('settings.google.status.notLoggedIn');
     expect(updated).not.toContain('settings.google.install.failed');
+  });
+
+  it('unsubscribes and ignores late async resolutions after unmount', async () => {
+    let resolveInstall: (result: unknown) => void = () => {};
+    api.gcalStatus.mockResolvedValue({ ok: true, data: { available: false, loggedIn: false } });
+    api.googleInstallGws.mockReturnValue(new Promise((resolve) => { resolveInstall = resolve; }));
+
+    expect(text(render(GoogleSettingsSection))).not.toContain('settings.google.status.unexpected');
+    flushEffects();
+    await settle();
+
+    const remount = render(GoogleSettingsSection);
+    expect(remount).toBeDefined();
+    const cleanups = flushEffects();
+    await settle();
+    expect(api.googleInstallGws).toHaveBeenCalledOnce();
+
+    api.gcalStatus.mockClear();
+    cleanups.forEach((fn) => fn());
+    expect(api.unsubscribe).toHaveBeenCalled();
+
+    resolveInstall({ ok: true });
+    await settle();
+    expect(api.gcalStatus).not.toHaveBeenCalled();
+  });
+
+  it('ignores out-of-order checkStatus responses', async () => {
+    let resolveFirst: (value: unknown) => void = () => {};
+    let resolveSecond: (value: unknown) => void = () => {};
+    api.gcalStatus
+      .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveSecond = resolve; }));
+
+    const tree = render(GoogleSettingsSection);
+    flushEffects();
+    (nodes(tree, 'button')[1].props.onClick as () => void)();
+
+    resolveSecond({ ok: true, data: { available: true, loggedIn: true } });
+    await settle();
+    expect(text(render(GoogleSettingsSection))).toContain('settings.google.status.loggedIn');
+
+    resolveFirst({ ok: true, data: { available: true, loggedIn: false } });
+    await settle();
+    expect(text(render(GoogleSettingsSection))).toContain('settings.google.status.loggedIn');
+  });
+
+  it('prevents concurrent install triggers on duplicate retry clicks', async () => {
+    const finish = await mountInstalling();
+    finish({ ok: false, code: 'network', detail: 'offline' });
+    await settle();
+
+    let finishRetry: (result: unknown) => void = () => {};
+    api.googleInstallGws.mockClear();
+    api.googleInstallGws.mockReturnValue(new Promise((resolve) => { finishRetry = resolve; }));
+
+    const [, , retryBtn] = nodes(render(GoogleSettingsSection), 'button');
+    (retryBtn.props.onClick as () => void)();
+    (retryBtn.props.onClick as () => void)();
+    expect(api.googleInstallGws).toHaveBeenCalledOnce();
+
+    finishRetry({ ok: true });
+    await settle();
+  });
+
+  it('preserves progress broadcast before auto-install starts on remount', async () => {
+    let resolveStatus: (value: unknown) => void = () => {};
+    api.gcalStatus.mockReturnValue(new Promise((resolve) => { resolveStatus = resolve; }));
+    api.googleInstallGws.mockReturnValue(new Promise(() => {}));
+
+    const firstTree = render(GoogleSettingsSection);
+    expect(firstTree).toBeDefined();
+    flushEffects();
+
+    api.progressListener?.('google:gws-install-progress', { phase: 'download', received: 75, total: 100 });
+    resolveStatus({ ok: true, data: { available: false, loggedIn: false } });
+    await settle();
+
+    const secondTree = render(GoogleSettingsSection);
+    expect(secondTree).toBeDefined();
+    flushEffects();
+    await settle();
+
+    expect(text(render(GoogleSettingsSection))).toContain('"percent":75');
+  });
+
+  it('uses distinct keys for GmailReminderCard and GoogleCalendarSyncCard across install remounts', async () => {
+    const finish = await mountInstalling();
+    const beforeTree = render(GoogleSettingsSection);
+    const [gmailBefore] = nodes(beforeTree, GmailReminderCard);
+    const [gcalBefore] = nodes(beforeTree, GoogleCalendarSyncCard);
+    expect(gmailBefore.key).toBeTruthy();
+    expect(gcalBefore.key).toBeTruthy();
+    expect(gmailBefore.key).not.toBe(gcalBefore.key);
+
+    api.gcalStatus.mockResolvedValue({ ok: true, data: { available: true, loggedIn: false } });
+    finish({ ok: true });
+    await settle();
+
+    const afterTree = render(GoogleSettingsSection);
+    const [gmailAfter] = nodes(afterTree, GmailReminderCard);
+    const [gcalAfter] = nodes(afterTree, GoogleCalendarSyncCard);
+    expect(gmailAfter.key).toBeTruthy();
+    expect(gcalAfter.key).toBeTruthy();
+    expect(gmailAfter.key).not.toBe(gcalAfter.key);
+    expect(gmailAfter.key).not.toBe(gmailBefore.key);
+    expect(gcalAfter.key).not.toBe(gcalBefore.key);
   });
 });

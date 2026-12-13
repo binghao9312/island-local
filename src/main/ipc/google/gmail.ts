@@ -88,6 +88,8 @@ export function registerGmailIpcHandlers(options: RegisterGmailIpcHandlersOption
 
   /** 进行中的安装；多个窗口或重复点击共享同一次安装 */
   let installing: Promise<GwsInstallResult> | null = null;
+  /** 最近一次安装进度；窗口重挂载或第二个窗口加入时补发当前阶段 */
+  let lastProgress: GwsInstallProgress | null = null;
 
   /**
    * 执行一次安装并把异常转换为结果结构，结束后清空进行中标记以便重试
@@ -95,13 +97,17 @@ export function registerGmailIpcHandlers(options: RegisterGmailIpcHandlersOption
    */
   const runInstall = async (): Promise<GwsInstallResult> => {
     try {
-      await options.installGws(options.broadcastInstallProgress);
+      await options.installGws((progress) => {
+        lastProgress = progress;
+        options.broadcastInstallProgress(progress);
+      });
     } catch (error) {
       console.error('[gws] install failed:', error);
       if (error instanceof GwsInstallError) return { ok: false, code: error.code, detail: error.message };
       return { ok: false, code: 'unknown', detail: error instanceof Error ? error.message : 'install failed' };
     } finally {
       installing = null;
+      lastProgress = null;
     }
     // 未保存开关时提醒默认跟随 gws 是否可用，安装完成后无需重启即可开始轮询。
     if (isGmailRemindersEnabled(options.storeDir, options.enabledStoreKey)) options.service.start();
@@ -111,6 +117,7 @@ export function registerGmailIpcHandlers(options: RegisterGmailIpcHandlersOption
   ipcMain.handle('google:install-gws', (): Promise<GwsInstallResult> => {
     if (resolveGwsBinary()) return Promise.resolve({ ok: true });
     if (!installing) installing = runInstall();
+    else if (lastProgress) options.broadcastInstallProgress(lastProgress);
     return installing;
   });
 }

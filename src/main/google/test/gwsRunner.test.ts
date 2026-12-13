@@ -231,17 +231,25 @@ describe('openGwsLoginTerminal', () => {
     expect(io.spawn).not.toHaveBeenCalled();
   });
 
-  it('opens a visible detached console with a quoted binary path', () => {
+  it('opens a visible detached console passing the binary path through EISLAND_GWS_BIN', () => {
     if (process.platform !== 'win32') return;
-    const spaced = 'C:\Program Files\npm\gws.exe';
-    io.readFileSync.mockReturnValue(JSON.stringify({ mcpServers: { 'google-workspace': { env: { GWS_BIN: spaced } } } }));
-    io.existsSync.mockImplementation((path) => path === spaced);
+    const trickyPath = "C:\\Users\\O'Reilly & Co (x86) %OS%\\gws.exe";
+    io.readFileSync.mockReturnValue(JSON.stringify({ mcpServers: { 'google-workspace': { env: { GWS_BIN: trickyPath } } } }));
+    io.existsSync.mockImplementation((path) => path === trickyPath);
     expect(openGwsLoginTerminal()).toBe('opened');
     expect(io.spawn).toHaveBeenCalledWith(
       'cmd.exe',
-      ['/c', 'start "" cmd.exe /k ""C:\Program Files\npm\gws.exe" auth login"'],
-      { detached: true, stdio: 'ignore', windowsHide: false, windowsVerbatimArguments: true },
+      ['/d', '/c', 'start "" cmd.exe /d /v:off /k ""^%EISLAND_GWS_BIN^%" auth login"'],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+        windowsVerbatimArguments: true,
+        env: { ...process.env, EISLAND_GWS_BIN: trickyPath },
+      },
     );
+    const [firstCall] = io.spawn.mock.calls as Array<[string, string[]]>;
+    expect(firstCall[1].join(' ')).not.toContain(trickyPath);
     expect(unref).toHaveBeenCalledOnce();
   });
 });

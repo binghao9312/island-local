@@ -196,7 +196,7 @@ function extract(archive: string, dest: string): Promise<void> {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Expand-Archive -LiteralPath ${quote(archive)} -DestinationPath ${quote(dest)} -Force`,
+      `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath ${quote(archive)} -DestinationPath ${quote(dest)} -Force -ErrorAction Stop`,
     ]);
   }
   return runProcess('tar', ['xzf', archive, '-C', dest]);
@@ -254,10 +254,36 @@ export async function installGws(options: InstallGwsOptions): Promise<string> {
     }
     writeFileSync(join(unpacked, '.version'), GWS_VERSION);
     const finalDir = join(options.dir, 'bin');
-    rmSync(finalDir, { recursive: true, force: true });
-    renameSync(unpacked, finalDir);
+    const backupDir = join(options.dir, `bin-backup-${randomUUID()}`);
+    const hadExisting = existsSync(finalDir);
+    if (hadExisting) {
+      renameSync(finalDir, backupDir);
+    }
+    try {
+      renameSync(unpacked, finalDir);
+    } catch (error) {
+      if (hadExisting && existsSync(backupDir) && !existsSync(finalDir)) {
+        try {
+          renameSync(backupDir, finalDir);
+        } catch {
+          // 回滚失败时不掩盖原始替换错误。
+        }
+      }
+      throw error;
+    }
+    if (hadExisting) {
+      try {
+        rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // 新版本已就位，忽略旧备份目录清理失败。
+      }
+    }
     return managedGwsBinaryPath(options.dir, platform);
   } finally {
-    rmSync(staging, { recursive: true, force: true });
+    try {
+      rmSync(staging, { recursive: true, force: true });
+    } catch {
+      // 忽略临时目录清理失败，避免掩盖主流程结果或错误。
+    }
   }
 }

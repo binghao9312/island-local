@@ -172,14 +172,28 @@ describe('gws install IPC handler', () => {
     expect(service.start).toHaveBeenCalledOnce();
   });
 
-  it('shares one install between concurrent requests', async () => {
+  it('shares one install between concurrent requests and replays the latest progress', async () => {
     io.gwsFound.value = false;
+    let finishInstall: (path: string) => void = () => {};
+    installGws.mockImplementation((onProgress) => new Promise((resolve) => {
+      onProgress({ phase: 'download', received: 40, total: 100 });
+      finishInstall = resolve;
+    }));
+
     const first = invoke('google:install-gws');
+    broadcastInstallProgress.mockClear();
     const second = invoke('google:install-gws');
 
     expect(second).toBe(first);
-    await first;
+    expect(broadcastInstallProgress).toHaveBeenCalledExactlyOnceWith({ phase: 'download', received: 40, total: 100 });
+    finishInstall('C:\\app\\gws\\bin\\gws.exe');
+    await expect(first).resolves.toEqual({ ok: true });
     expect(installGws).toHaveBeenCalledOnce();
+
+    broadcastInstallProgress.mockClear();
+    installGws.mockImplementationOnce(() => Promise.resolve('C:\\app\\gws\\bin\\gws.exe'));
+    await expect(invoke('google:install-gws')).resolves.toEqual({ ok: true });
+    expect(broadcastInstallProgress).not.toHaveBeenCalled();
   });
 
   it('returns the typed failure code and detail instead of throwing', async () => {
