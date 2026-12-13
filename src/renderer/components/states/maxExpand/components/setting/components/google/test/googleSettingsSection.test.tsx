@@ -20,7 +20,7 @@
 
 /**
  * @file googleSettingsSection.test.tsx
- * @description Google 账号区块测试：三张卡片、登录按钮调用桥接、状态展示与重新检查
+ * @description Google 账号区块测试：三张卡片、登录按钮调用桥接、状态展示、重新检查与 gws 自动安装
  * @author 鸡哥
  */
 
@@ -29,6 +29,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const api = vi.hoisted(() => ({
   googleOpenLogin: vi.fn(),
   gcalStatus: vi.fn(),
+  googleInstallGws: vi.fn(),
+  onSettingsChanged: vi.fn(),
+  progressListener: null as ((channel: string, value: unknown) => void) | null,
 }));
 
 vi.hoisted(() => {
@@ -58,7 +61,25 @@ async function mount(status: unknown) {
 beforeEach(() => {
   vi.clearAllMocks();
   api.googleOpenLogin.mockResolvedValue('opened');
+  api.googleInstallGws.mockResolvedValue({ ok: true });
+  api.onSettingsChanged.mockImplementation((listener: (channel: string, value: unknown) => void) => {
+    api.progressListener = listener;
+    return () => {};
+  });
 });
+
+/**
+ * 挂载缺失 gws 的区块，让安装请求保持进行中，便于观察进度
+ * @returns 用于结束安装的回调
+ */
+async function mountInstalling(): Promise<(result: unknown) => void> {
+  let finish: (result: unknown) => void = () => {};
+  api.googleInstallGws.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  await mount({ ok: true, data: { available: false, loggedIn: false } });
+  flushEffects();
+  await settle();
+  return finish;
+}
 
 describe('GoogleSettingsSection', () => {
   it('renders the status card with the Gmail and calendar cards', async () => {
@@ -81,24 +102,69 @@ describe('GoogleSettingsSection', () => {
     expect(text(await mount({ ok: false, error: 'boom' }))).toContain('settings.google.status.error');
   });
 
-  it('opens the login through the bridge without an install hint', async () => {
+  it('opens the login through the bridge without installing when gws exists', async () => {
     const tree = await mount({ ok: true, data: { available: true, loggedIn: false } });
 
     trigger(tree, 'button', 'onClick');
     await settle();
 
     expect(api.googleOpenLogin).toHaveBeenCalledOnce();
-    expect(text(render(GoogleSettingsSection))).not.toContain('settings.google.loginMissing');
+    expect(api.googleInstallGws).not.toHaveBeenCalled();
   });
 
-  it('shows the install hint when gws is missing', async () => {
-    api.googleOpenLogin.mockResolvedValue('missing');
-    const tree = await mount({ ok: true, data: { available: false, loggedIn: false } });
+  it('installs gws automatically once when it is missing and shows download progress', async () => {
+    await mountInstalling();
 
-    trigger(tree, 'button', 'onClick');
+    expect(api.googleInstallGws).toHaveBeenCalledOnce();
+    expect(text(render(GoogleSettingsSection))).toContain('settings.google.install.downloading');
+
+    api.progressListener?.('google:gws-install-progress', { phase: 'download', received: 50, total: 200 });
+    expect(text(render(GoogleSettingsSection))).toContain('"percent":25');
+
+    flushEffects();
+    await settle();
+    expect(api.googleInstallGws).toHaveBeenCalledOnce();
+  });
+
+  it('re-checks the status after a successful install', async () => {
+    const finish = await mountInstalling();
+    api.gcalStatus.mockResolvedValue({ ok: true, data: { available: true, loggedIn: false } });
+
+    finish({ ok: true });
     await settle();
 
-    expect(text(render(GoogleSettingsSection))).toContain('settings.google.loginMissing');
+    expect(text(render(GoogleSettingsSection))).toContain('settings.google.status.notLoggedIn');
+    expect(text(render(GoogleSettingsSection))).not.toContain('settings.google.install.');
+  });
+
+  it('shows a localized error with the detail and retries on demand', async () => {
+    const finish = await mountInstalling();
+
+    finish({ ok: false, code: 'network', detail: 'download failed with HTTP 503' });
+    await settle();
+
+    const tree = render(GoogleSettingsSection);
+    expect(text(tree)).toContain('settings.google.install.failed.network');
+    expect(text(tree)).toContain('HTTP 503');
+    api.googleInstallGws.mockResolvedValue({ ok: true });
+    (nodes(tree, 'button')[2].props.onClick as () => void)();
+    await settle();
+    expect(api.googleInstallGws).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows an error instead of hanging when the install bridge rejects', async () => {
+    const finish = await mountInstalling();
+
+    finish(Promise.reject(new Error('ipc closed')));
+    await settle();
+
+    expect(text(render(GoogleSettingsSection))).toContain('settings.google.install.failed.unknown');
+  });
+
+  it('warns when gws has no OAuth client configured', async () => {
+    const tree = await mount({ ok: true, data: { available: true, loggedIn: false, clientConfigured: false } });
+
+    expect(text(tree)).toContain('settings.google.clientMissing');
   });
 
   it('re-queries the status when recheck is pressed', async () => {
@@ -111,5 +177,20 @@ describe('GoogleSettingsSection', () => {
 
     expect(api.gcalStatus).toHaveBeenCalledOnce();
     expect(text(render(GoogleSettingsSection))).toContain('settings.google.status.loggedIn');
+  });
+
+  it('clears a stale install failure when recheck finds gws available', async () => {
+    const finish = await mountInstalling();
+    finish({ ok: false, code: 'network', detail: 'download timed out' });
+    await settle();
+    expect(text(render(GoogleSettingsSection))).toContain('settings.google.install.failed.network');
+
+    api.gcalStatus.mockResolvedValue({ ok: true, data: { available: true, loggedIn: false } });
+    (nodes(render(GoogleSettingsSection), 'button')[1].props.onClick as () => void)();
+    await settle();
+
+    const updated = text(render(GoogleSettingsSection));
+    expect(updated).toContain('settings.google.status.notLoggedIn');
+    expect(updated).not.toContain('settings.google.install.failed');
   });
 });

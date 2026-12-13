@@ -2767,11 +2767,27 @@
         "checking": "確認中…",
         "loggedIn": "Google にログイン済み",
         "notLoggedIn": "Google にログインしていません。「Google にログイン」を押してください。",
-        "missing": "gws が見つかりません。先に Google Workspace CLI をインストールしてください。",
+        "missing": "gws コマンドラインツールが見つかりません",
         "error": "ログイン状態を確認できませんでした。後でもう一度お試しください。"
       },
       "login": "Google にログイン",
-      "loginMissing": "gws が見つかりません。先に npm install -g @googleworkspace/cli で CLI をインストールしてください。",
+      "loginUnsupported": "このシステムではターミナルで gws auth login を実行してログインしてください。",
+      "clientMissing": "gws に OAuth クライアントが設定されていないため、ログインに失敗します。別のパソコンの ~/.config/gws/client_secret.json をこのパソコンの同じ場所にコピーするか、gws auth setup を実行してください。",
+      "install": {
+        "downloading": "Google Workspace CLI をダウンロード中…",
+        "downloadingPercent": "Google Workspace CLI をダウンロード中… {{percent}}%",
+        "verifying": "ファイルの整合性を確認中…",
+        "extracting": "インストール中…",
+        "retry": "再試行",
+        "failed": {
+          "unsupported": "このシステム向けの公式 Google Workspace CLI はありません。gws を手動でインストールしてください。",
+          "network": "Google Workspace CLI をダウンロードできませんでした。ネットワークを確認して再試行してください。",
+          "checksum": "ダウンロードしたファイルの検証に失敗したため、インストールを中止しました。再試行してください。",
+          "extract": "Google Workspace CLI を展開できませんでした。再試行してください。",
+          "verify": "Google Workspace CLI をインストールしましたが実行できません。再試行するか手動でインストールしてください。",
+          "unknown": "Google Workspace CLI をインストールできませんでした。再試行してください。"
+        }
+      },
       "recheck": "再確認"
     },
     "mailPages": {

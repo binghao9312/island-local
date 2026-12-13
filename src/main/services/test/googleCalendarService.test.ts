@@ -144,6 +144,12 @@ describe('googleCalendarService', () => {
     await expect(getGoogleCalendarStatus()).resolves.toEqual({ available: true, loggedIn: false });
   });
 
+  it('reports clientConfigured as false when gws reports no OAuth client config', async () => {
+    nextSpawn({ stdout: JSON.stringify({ token_valid: false, client_config_exists: false }) });
+
+    await expect(getGoogleCalendarStatus()).resolves.toEqual({ available: true, loggedIn: false, clientConfigured: false });
+  });
+
   it('normalizes all-day and timed events and drops cancelled ones', async () => {
     nextSpawn({ stdout: calendarListOutput([{ id: 'primary@example.com', selected: true }]) });
     nextSpawn({

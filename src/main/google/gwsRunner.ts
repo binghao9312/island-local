@@ -28,6 +28,7 @@ import { spawn } from 'child_process';
 import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { delimiter, join } from 'path';
+import { managedGwsBinaryPath } from './gwsInstaller';
 
 /** gws 失败分类：missing 未找到可执行文件；not-logged-in 未认证；network 网络失败或超时；error 其他 */
 export type GwsErrorKind = 'missing' | 'not-logged-in' | 'network' | 'error';
@@ -46,6 +47,17 @@ export class GwsError extends Error {
 /** 单次 gws 调用超时时间（毫秒） */
 const GWS_TIMEOUT_MS = 20_000;
 
+/** 应用自管的 gws 安装目录；主进程启动时设置，未设置时不检查自管安装 */
+let managedGwsDir: string | null = null;
+
+/**
+ * 设置应用自管的 gws 安装目录，resolveGwsBinary 会在系统安装之后检查该目录。
+ * @param dir - 自管 gws 根目录（通常为 userData/gws），传 null 表示清除
+ */
+export function setManagedGwsDir(dir: string | null): void {
+  managedGwsDir = dir;
+}
+
 /**
  * 读取 mcp.json 中 google-workspace 服务声明的 GWS_BIN。
  * @returns 配置的可执行文件路径；文件缺失或字段无效时返回 null
@@ -63,7 +75,7 @@ function readConfiguredGwsBin(): string | null {
 }
 
 /**
- * 解析 gws 可执行文件路径。优先使用 mcp.json 中的 GWS_BIN，其次在 PATH 中查找。
+ * 解析 gws 可执行文件路径。优先使用 mcp.json 中的 GWS_BIN，其次在 PATH 中查找，最后使用 eIsland 自动安装的副本。
  * @returns 可执行文件的绝对路径；未找到时返回 null
  */
 export function resolveGwsBinary(): string | null {
@@ -81,6 +93,10 @@ export function resolveGwsBinary(): string | null {
       const npmPackaged = join(dir, 'node_modules', '@googleworkspace', 'cli', 'bin', 'gws.exe');
       if (existsSync(npmPackaged)) return npmPackaged;
     }
+  }
+  if (managedGwsDir) {
+    const managed = managedGwsBinaryPath(managedGwsDir);
+    if (existsSync(managed)) return managed;
   }
   return null;
 }
@@ -163,11 +179,14 @@ export function openGwsLoginTerminal(): GwsLoginResult {
   if (process.platform !== 'win32') return 'unsupported';
   const bin = resolveGwsBinary();
   if (!bin) return 'missing';
-  spawn('cmd.exe', ['/c', `start "" cmd.exe /k ""${bin}" auth login"`], {
+  const child = spawn('cmd.exe', ['/c', `start "" cmd.exe /k ""${bin}" auth login"`], {
     detached: true,
     stdio: 'ignore',
     windowsHide: false,
     windowsVerbatimArguments: true,
-  }).unref();
+  });
+  // 未监听的 error 事件会让主进程抛出未捕获异常，这里只记录日志。
+  child.on('error', (error) => console.error('[gws] failed to open login terminal:', error.message));
+  child.unref();
   return 'opened';
 }

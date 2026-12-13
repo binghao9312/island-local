@@ -25,9 +25,7 @@
  */
 
 import { spawn } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
-import { homedir } from 'os';
-import { delimiter, join } from 'path';
+import { resolveGwsBinary } from '../google/gwsRunner';
 import type {
   GoogleCalendarErrorCode,
   GoogleCalendarEvent,
@@ -75,46 +73,6 @@ export class GoogleCalendarError extends Error {
  */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/**
- * 读取 ~/.omp/agent/mcp.json 中 google-workspace 配置的 GWS_BIN
- * @returns 配置的可执行文件路径；文件缺失或字段为空时返回 null
- */
-function readConfiguredBinary(): string | null {
-  try {
-    const raw = readFileSync(join(homedir(), '.omp', 'agent', 'mcp.json'), 'utf-8');
-    const parsed = JSON.parse(raw) as { mcpServers?: Record<string, { env?: Record<string, unknown> }> };
-    const bin = parsed.mcpServers?.['google-workspace']?.env?.GWS_BIN;
-    return typeof bin === 'string' && bin.trim() ? bin.trim() : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 定位 gws 可执行文件
- * @description 优先使用 mcp.json 中配置的 GWS_BIN，其次在 PATH 中查找 gws.exe。
- * 不查找 .cmd 包装脚本：无 shell 方式无法直接启动批处理文件。
- * @returns 可执行文件的绝对路径；未找到时返回 null
- */
-export function resolveGwsBinary(): string | null {
-  const configured = readConfiguredBinary();
-  if (configured && existsSync(configured)) return configured;
-  const names = process.platform === 'win32' ? ['gws.exe'] : ['gws'];
-  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
-    if (!dir) continue;
-    for (const name of names) {
-      const candidate = join(dir, name);
-      if (existsSync(candidate)) return candidate;
-    }
-    // npm 全局安装只在 PATH 放 .cmd 包装脚本，真正的 gws.exe 位于同一前缀下的包目录
-    if (process.platform === 'win32') {
-      const npmPackaged = join(dir, 'node_modules', '@googleworkspace', 'cli', 'bin', 'gws.exe');
-      if (existsSync(npmPackaged)) return npmPackaged;
-    }
-  }
-  return null;
 }
 
 /**
@@ -282,14 +240,19 @@ export function buildEventBody(input: GoogleCalendarEventInput): Record<string, 
 
 /**
  * 查询 gws 的登录状态
- * @description gws 未找到时直接返回 available=false，不启动子进程。
+ * @description gws 未找到时直接返回 available=false，不启动子进程；gws 报告未配置 OAuth 客户端时附带 clientConfigured=false。
  * @returns 可用性与登录状态
  */
 export async function getGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
   if (!resolveGwsBinary()) return { available: false, loggedIn: false };
   try {
     const data = await runGws(['auth', 'status']);
-    return { available: true, loggedIn: isRecord(data) && data.token_valid === true };
+    // 新电脑上 gws 没有 OAuth 客户端（client_secret.json）时 `gws auth login` 会直接失败，需要单独提示。
+    return {
+      available: true,
+      loggedIn: isRecord(data) && data.token_valid === true,
+      ...(isRecord(data) && data.client_config_exists === false ? { clientConfigured: false } : {}),
+    };
   } catch (error) {
     if (error instanceof GoogleCalendarError && error.code === 'not-logged-in') {
       return { available: true, loggedIn: false };

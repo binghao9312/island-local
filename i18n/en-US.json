@@ -2767,11 +2767,27 @@
         "checking": "Checking...",
         "loggedIn": "Signed in to Google",
         "notLoggedIn": "Not signed in to Google. Click \"Sign in to Google\".",
-        "missing": "gws not found. Install the Google Workspace CLI first.",
+        "missing": "gws command-line tool not found",
         "error": "Could not check the sign-in status. Try again later."
       },
       "login": "Sign in to Google",
-      "loginMissing": "gws not found. Install the CLI first with npm install -g @googleworkspace/cli.",
+      "loginUnsupported": "On this system, run gws auth login in a terminal to sign in.",
+      "clientMissing": "gws has no OAuth client configured, so sign-in will fail. Copy ~/.config/gws/client_secret.json from your other computer to the same place on this one, or run gws auth setup.",
+      "install": {
+        "downloading": "Downloading Google Workspace CLI…",
+        "downloadingPercent": "Downloading Google Workspace CLI… {{percent}}%",
+        "verifying": "Verifying file integrity…",
+        "extracting": "Installing…",
+        "retry": "Retry",
+        "failed": {
+          "unsupported": "There is no official Google Workspace CLI build for this system. Please install gws manually.",
+          "network": "Could not download Google Workspace CLI. Check your network and try again.",
+          "checksum": "The downloaded file failed its integrity check, so it was not installed. Please try again.",
+          "extract": "Could not unpack Google Workspace CLI. Please try again.",
+          "verify": "Google Workspace CLI was installed but does not run. Try again or install it manually.",
+          "unknown": "Could not install Google Workspace CLI. Please try again."
+        }
+      },
       "recheck": "Check again"
     },
     "mailPages": {

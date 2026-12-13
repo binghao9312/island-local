@@ -30,6 +30,7 @@ import { pathToFileURL } from 'url';
 import { mkdirSync, existsSync, writeFileSync } from 'fs';
 import { electronApp, optimizer } from '@electron-toolkit/utils';
 import { autoUpdater } from 'electron-updater';
+import { GWS_INSTALL_PROGRESS_CHANNEL } from '../shared/gwsInstallTypes';
 import { createTray, destroyTray, refreshTrayMenu, toggleTray } from './tray';
 import { createSessionMainLogger } from './log/mainLog';
 import { startClipboardUrlWatcher, stopClipboardUrlWatcher } from './clipboard/urlWatcher';
@@ -58,6 +59,8 @@ import { handleAlbumMediaRequest } from './media/albumMedia';
 import { registerLogIpcHandlers } from './ipc/app/log';
 import { registerMusicIpcHandlers } from './ipc/media/music';
 import { createGmailReminderService } from './google/gmailService';
+import { setManagedGwsDir } from './google/gwsRunner';
+import { installGws } from './google/gwsInstaller';
 import { isGmailRemindersEnabled, registerGmailIpcHandlers } from './ipc/google/gmail';
 import { registerHotkeyIpcHandlers } from './ipc/system/hotkey';
 import { registerIslandIpcHandlers } from './ipc/settings/island';
@@ -584,10 +587,15 @@ function registerIpcHandlers(): void {
     },
     broadcastStatus: (status) => broadcastSettingChange(-1, 'gmail:status', status),
   });
+  // 电脑上没有 gws 时由 eIsland 自动安装到 userData/gws，查找顺序在系统安装之后。
+  const gwsDir = join(app.getPath('userData'), 'gws');
+  setManagedGwsDir(gwsDir);
   registerGmailIpcHandlers({
     storeDir,
     enabledStoreKey: GMAIL_REMINDERS_ENABLED_STORE_KEY,
     service: gmailReminderService,
+    installGws: (onProgress) => installGws({ onProgress, dir: gwsDir, fetch: (url, init) => net.fetch(url, init) }),
+    broadcastInstallProgress: (progress) => broadcastSettingChange(-1, GWS_INSTALL_PROGRESS_CHANNEL, progress),
   });
   if (!isE2E && isGmailRemindersEnabled(storeDir, GMAIL_REMINDERS_ENABLED_STORE_KEY)) gmailReminderService.start();
 

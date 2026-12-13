@@ -26,6 +26,10 @@
 
 import { join } from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { GwsInstallError } from '../../../google/gwsInstaller';
+import { isGmailRemindersEnabled, registerGmailIpcHandlers } from '../gmail';
+import type { GmailReminderStatus } from '../../../../shared/gmailReminderTypes';
+import type { GwsInstallProgress } from '../../../../shared/gwsInstallTypes';
 
 type Handler = (event: unknown, ...args: unknown[]) => unknown;
 
@@ -50,9 +54,6 @@ vi.mock('../../../google/gwsRunner', () => ({
   resolveGwsBinary: () => (io.gwsFound.value ? 'C:\\npm\\gws.exe' : null),
 }));
 
-import { isGmailRemindersEnabled, registerGmailIpcHandlers } from '../gmail';
-import type { GmailReminderStatus } from '../../../../shared/gmailReminderTypes';
-
 const STORE_DIR = 'C:/store';
 const KEY = 'gmail-reminders-enabled';
 const FILE = join(STORE_DIR, `${KEY}.json`);
@@ -63,6 +64,9 @@ const service = {
   checkNow: vi.fn((): Promise<GmailReminderStatus> => Promise.resolve({ kind: 'ok', checkedAt: 5 })),
   getStatus: vi.fn((): GmailReminderStatus => ({ kind: 'disabled', checkedAt: null })),
 };
+
+const installGws = vi.fn<(onProgress: (progress: GwsInstallProgress) => void) => Promise<string>>();
+const broadcastInstallProgress = vi.fn<(progress: GwsInstallProgress) => void>();
 
 /**
  * 调用已注册的 IPC 处理器。
@@ -82,7 +86,9 @@ beforeEach(() => {
   service.start.mockClear();
   service.stop.mockClear();
   service.checkNow.mockClear();
-  registerGmailIpcHandlers({ storeDir: STORE_DIR, enabledStoreKey: KEY, service });
+  installGws.mockReset().mockResolvedValue('C:\\app\\gws\\bin\\gws.exe');
+  broadcastInstallProgress.mockReset();
+  registerGmailIpcHandlers({ service, installGws, broadcastInstallProgress, storeDir: STORE_DIR, enabledStoreKey: KEY });
 });
 
 describe('isGmailRemindersEnabled', () => {
@@ -144,5 +150,52 @@ describe('gmail IPC handlers', () => {
   it('opens the gws login terminal through the login channel', () => {
     expect(invoke('google:open-login')).toBe('opened');
     expect(io.openLogin).toHaveBeenCalledOnce();
+  });
+});
+
+describe('gws install IPC handler', () => {
+  it('skips the download when gws is already available', async () => {
+    await expect(invoke('google:install-gws')).resolves.toEqual({ ok: true });
+    expect(installGws).not.toHaveBeenCalled();
+  });
+
+  it('installs gws, forwards progress and starts Gmail reminders when they default to on', async () => {
+    io.gwsFound.value = false;
+    installGws.mockImplementation((onProgress) => {
+      onProgress({ phase: 'download', received: 1, total: 2 });
+      io.gwsFound.value = true;
+      return Promise.resolve('C:\\app\\gws\\bin\\gws.exe');
+    });
+
+    await expect(invoke('google:install-gws')).resolves.toEqual({ ok: true });
+    expect(broadcastInstallProgress).toHaveBeenCalledWith({ phase: 'download', received: 1, total: 2 });
+    expect(service.start).toHaveBeenCalledOnce();
+  });
+
+  it('shares one install between concurrent requests', async () => {
+    io.gwsFound.value = false;
+    const first = invoke('google:install-gws');
+    const second = invoke('google:install-gws');
+
+    expect(second).toBe(first);
+    await first;
+    expect(installGws).toHaveBeenCalledOnce();
+  });
+
+  it('returns the typed failure code and detail instead of throwing', async () => {
+    io.gwsFound.value = false;
+    installGws.mockRejectedValue(new GwsInstallError('checksum', 'sha256 checksum mismatch'));
+
+    await expect(invoke('google:install-gws')).resolves.toEqual({ ok: false, code: 'checksum', detail: 'sha256 checksum mismatch' });
+    expect(service.start).not.toHaveBeenCalled();
+  });
+
+  it('maps unexpected errors to unknown and allows a retry', async () => {
+    io.gwsFound.value = false;
+    installGws.mockRejectedValueOnce(new Error('EPERM: operation not permitted'));
+
+    await expect(invoke('google:install-gws')).resolves.toEqual({ ok: false, code: 'unknown', detail: 'EPERM: operation not permitted' });
+    await expect(invoke('google:install-gws')).resolves.toEqual({ ok: true });
+    expect(installGws).toHaveBeenCalledTimes(2);
   });
 });

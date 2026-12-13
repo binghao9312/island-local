@@ -33,6 +33,8 @@ export interface GoogleCalendarStatus {
   available: boolean;
   /** 是否存在有效的 Google 授权令牌 */
   loggedIn: boolean;
+  /** gws 明确报告未配置 OAuth 客户端（client_secret.json）时为 false；未知时省略 */
+  clientConfigured?: boolean;
 }
 
 /**

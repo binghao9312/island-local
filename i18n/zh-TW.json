@@ -2767,11 +2767,27 @@
         "checking": "檢查中…",
         "loggedIn": "已登入 Google",
         "notLoggedIn": "尚未登入 Google，請點選「登入 Google」",
-        "missing": "找不到 gws 命令列工具，請先安裝 Google Workspace CLI",
+        "missing": "找不到 gws 命令列工具",
         "error": "檢查登入狀態失敗，請稍後再試"
       },
       "login": "登入 Google",
-      "loginMissing": "找不到 gws。請先執行 npm install -g @googleworkspace/cli 安裝命令列工具。",
+      "loginUnsupported": "此系統請在終端機執行 gws auth login 登入。",
+      "clientMissing": "gws 尚未設定 OAuth 用戶端，登入會失敗。請將另一台電腦的 ~/.config/gws/client_secret.json 複製到本機相同位置，或執行 gws auth setup。",
+      "install": {
+        "downloading": "正在下載 Google Workspace CLI…",
+        "downloadingPercent": "正在下載 Google Workspace CLI…{{percent}}%",
+        "verifying": "正在驗證檔案完整性…",
+        "extracting": "正在安裝…",
+        "retry": "重試",
+        "failed": {
+          "unsupported": "此系統沒有官方的 Google Workspace CLI 安裝檔，請手動安裝 gws。",
+          "network": "下載 Google Workspace CLI 失敗，請檢查網路後重試。",
+          "checksum": "下載的檔案驗證失敗，已停止安裝，請重試。",
+          "extract": "解壓縮 Google Workspace CLI 失敗，請重試。",
+          "verify": "Google Workspace CLI 安裝後無法執行，請重試或手動安裝。",
+          "unknown": "安裝 Google Workspace CLI 失敗，請重試。"
+        }
+      },
       "recheck": "重新檢查"
     },
     "mailPages": {

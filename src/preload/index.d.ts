@@ -87,6 +87,7 @@ import type {
   GoogleCalendarStatus,
 } from '../shared/googleCalendarTypes';
 import type { GmailNewMailPayload, GmailReminderStatus } from '../shared/gmailReminderTypes';
+import type { GwsInstallResult } from '../shared/gwsInstallTypes';
 import type { DiscordNotificationPayload } from '../shared/discordNotificationTypes';
 
 declare global {
@@ -322,6 +323,7 @@ declare global {
       gmailRemindersEnabledSet: (enabled: boolean) => Promise<boolean>;
       gmailCheckNow: () => Promise<GmailReminderStatus>;
       googleOpenLogin: () => Promise<'opened' | 'missing' | 'unsupported'>;
+      googleInstallGws: () => Promise<GwsInstallResult>;
       gmailStatusGet: () => Promise<GmailReminderStatus>;
       onGmailNewMail: (callback: (data: GmailNewMailPayload) => void) => () => void;
       onDiscordNotification: (callback: (data: DiscordNotificationPayload) => void) => () => void;

@@ -26,6 +26,8 @@
 
 import { EventEmitter } from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GwsError, openGwsLoginTerminal, resolveGwsBinary, runGws, setManagedGwsDir } from '../gwsRunner';
+import { managedGwsBinaryPath } from '../gwsInstaller';
 
 const io = vi.hoisted(() => ({
   spawn: vi.fn(),
@@ -36,8 +38,6 @@ const io = vi.hoisted(() => ({
 vi.mock('child_process', () => ({ spawn: io.spawn }));
 vi.mock('fs', () => ({ existsSync: io.existsSync, readFileSync: io.readFileSync }));
 vi.mock('os', () => ({ homedir: () => 'C:\\Users\\tester' }));
-
-import { GwsError, openGwsLoginTerminal, resolveGwsBinary, runGws } from '../gwsRunner';
 
 const MCP_PATH = 'C:\\Users\\tester\\.omp\\agent\\mcp.json';
 const CONFIGURED = 'C:\\npm\\gws.exe';
@@ -53,6 +53,7 @@ let child: FakeChild;
 
 beforeEach(() => {
   vi.useFakeTimers();
+  setManagedGwsDir(null);
   child = new FakeChild();
   io.spawn.mockReset().mockReturnValue(child);
   io.existsSync.mockReset().mockReturnValue(false);
@@ -104,6 +105,23 @@ describe('resolveGwsBinary', () => {
   it('returns null when neither the config nor PATH provides gws', () => {
     vi.stubEnv('PATH', 'C:\\bin');
     expect(resolveGwsBinary()).toBeNull();
+  });
+
+  it('falls back to the copy eIsland installed when PATH has no gws', () => {
+    const managed = managedGwsBinaryPath('C:\\app\\gws');
+    vi.stubEnv('PATH', 'C:\\bin');
+    io.existsSync.mockImplementation((path) => path === managed);
+    expect(resolveGwsBinary()).toBeNull();
+    setManagedGwsDir('C:\\app\\gws');
+    expect(resolveGwsBinary()).toBe(managed);
+  });
+
+  it.runIf(process.platform === 'win32')('prefers a gws on PATH over the copy eIsland installed', () => {
+    setManagedGwsDir('C:\\app\\gws');
+    const pathBinary = 'C:\\bin\\gws.exe';
+    vi.stubEnv('PATH', 'C:\\bin');
+    io.existsSync.mockImplementation((path) => path === pathBinary || path === managedGwsBinaryPath('C:\\app\\gws'));
+    expect(resolveGwsBinary()).toBe(pathBinary);
   });
 
   it('ignores a malformed mcp.json and still searches PATH', () => {
@@ -189,7 +207,7 @@ describe('openGwsLoginTerminal', () => {
 
   beforeEach(() => {
     unref.mockReset();
-    io.spawn.mockReturnValue({ unref });
+    io.spawn.mockReturnValue({ unref, on: vi.fn() });
   });
 
   afterEach(() => {

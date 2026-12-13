@@ -20,34 +20,59 @@
 
 /**
  * @file GoogleSettingsSection.tsx
- * @description 设置页面 - Google 账号区块：登录状态卡片、Gmail 新邮件提醒与 Google 日历同步
+ * @description 设置页面 - Google 账号区块：登录状态卡片（未找到 gws 时自动安装）、Gmail 新邮件提醒与 Google 日历同步
  * @author 鸡哥
  */
 
-import { useCallback, useEffect, useState } from 'react';
-import type { ReactElement } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { GWS_INSTALL_PROGRESS_CHANNEL } from '../../../../../../../../shared/gwsInstallTypes';
 import { GoogleCalendarSyncCard } from '../app/components/GoogleCalendarSyncCard';
 import { GmailReminderCard } from '../mail/GmailReminderCard';
+import type { ReactElement } from 'react';
+import type { GwsInstallErrorCode, GwsInstallProgress } from '../../../../../../../../shared/gwsInstallTypes';
 
 /** Google 登录状态：checking 为检测中，其余为检测结果 */
 type GoogleLoginStatus = 'checking' | 'loggedIn' | 'notLoggedIn' | 'missing' | 'error';
 
+/** gws 自动安装状态：idle 未在安装；running 安装中（progress 为最近一次进度）；failed 安装失败 */
+type GwsInstallState =
+  | { state: 'idle' }
+  | { state: 'running'; progress: GwsInstallProgress | null }
+  | { state: 'failed'; code: GwsInstallErrorCode; detail: string };
+
+/** 安装失败类别到文案键的映射 */
+const INSTALL_ERROR_KEYS: Record<GwsInstallErrorCode, string> = {
+  unsupported: 'settings.google.install.failed.unsupported',
+  network: 'settings.google.install.failed.network',
+  checksum: 'settings.google.install.failed.checksum',
+  extract: 'settings.google.install.failed.extract',
+  verify: 'settings.google.install.failed.verify',
+  unknown: 'settings.google.install.failed.unknown',
+};
+
 /**
  * 渲染 Google 账号设置区块
  * @description 登录由 gws 完成，eIsland 不保存任何凭据；状态通过 gcalStatus 查询。
+ * 未找到 gws 时自动从官方 Release 安装一次，失败后显示原因与重试按钮，不会自动循环重试。
  * @returns 设置区块元素
  */
 export function GoogleSettingsSection(): ReactElement {
   const { t } = useTranslation();
   const [status, setStatus] = useState<GoogleLoginStatus>('checking');
   const [loginResult, setLoginResult] = useState<'opened' | 'missing' | 'unsupported' | null>(null);
+  const [clientConfigured, setClientConfigured] = useState(true);
+  const [install, setInstall] = useState<GwsInstallState>({ state: 'idle' });
+  /** 每次安装成功后递增，用作下方卡片的 key，让它们重新检测 gws */
+  const [installCount, setInstallCount] = useState(0);
+  /** 本次打开设置页是否已自动尝试过安装，避免失败后反复下载 */
+  const autoInstallTriedRef = useRef(false);
 
   const statusText: Record<GoogleLoginStatus, string> = {
     checking: t('settings.google.status.checking', { defaultValue: '检查中…' }),
     loggedIn: t('settings.google.status.loggedIn', { defaultValue: '已登录 Google' }),
     notLoggedIn: t('settings.google.status.notLoggedIn', { defaultValue: '未登录 Google，请点击「登录 Google」' }),
-    missing: t('settings.google.status.missing', { defaultValue: '未找到 gws 命令行工具，请先安装 Google Workspace CLI' }),
+    missing: t('settings.google.status.missing', { defaultValue: '未找到 gws 命令行工具' }),
     error: t('settings.google.status.error', { defaultValue: '检查登录状态失败，请稍后重试' }),
   };
 
@@ -55,15 +80,83 @@ export function GoogleSettingsSection(): ReactElement {
   const checkStatus = useCallback((): void => {
     setStatus('checking');
     window.api.gcalStatus().then((result) => {
+      setClientConfigured(!result.ok || result.data.clientConfigured !== false);
       if (!result.ok) setStatus('error');
       else if (!result.data.available) setStatus('missing');
-      else setStatus(result.data.loggedIn ? 'loggedIn' : 'notLoggedIn');
+      else {
+        setStatus(result.data.loggedIn ? 'loggedIn' : 'notLoggedIn');
+        setInstall((current) => (current.state === 'failed' ? { state: 'idle' } : current));
+      }
     }).catch(() => setStatus('error'));
   }, []);
+
+  /** 下载并安装 gws；成功后重新检查状态，失败时保留原因供重试 */
+  const startInstall = useCallback((): void => {
+    const run = async (): Promise<void> => {
+      setInstall({ state: 'running', progress: null });
+      try {
+        const result = await window.api.googleInstallGws();
+        if (!result.ok) {
+          setInstall({ state: 'failed', code: result.code, detail: result.detail });
+          return;
+        }
+      } catch {
+        setInstall({ state: 'failed', code: 'unknown', detail: '' });
+        return;
+      }
+      setInstall({ state: 'idle' });
+      setLoginResult(null);
+      setInstallCount((count) => count + 1);
+      checkStatus();
+    };
+    // eslint-disable-next-line @typescript-eslint/no-floating-promises -- 安装异常已在 run 内捕获并写入失败态
+    run();
+  }, [checkStatus]);
+
+  /** 打开登录终端；若未找到 gws 则触发安装 */
+  const handleLogin = useCallback((): void => {
+    const run = async (): Promise<void> => {
+      try {
+        const result = await window.api.googleOpenLogin();
+        setLoginResult(result);
+        if (result === 'missing') startInstall();
+      } catch {
+        setStatus('error');
+      }
+    };
+    // eslint-disable-next-line @typescript-eslint/no-floating-promises -- 登录调用异常已在 run 内捕获
+    run();
+  }, [startInstall]);
 
   useEffect(() => {
     checkStatus();
   }, [checkStatus]);
+
+  useEffect(() => window.api.onSettingsChanged((channel, value) => {
+    if (channel !== GWS_INSTALL_PROGRESS_CHANNEL) return;
+    setInstall((current) => (current.state === 'running' ? { state: 'running', progress: value as GwsInstallProgress } : current));
+  }), []);
+
+  useEffect(() => {
+    if (status !== 'missing' || autoInstallTriedRef.current) return;
+    autoInstallTriedRef.current = true;
+    startInstall();
+  }, [status, startInstall]);
+
+  /**
+   * 生成安装进度文案
+   * @param progress - 最近一次进度，尚未收到时为 null
+   * @returns 进度文案
+   */
+  const progressText = (progress: GwsInstallProgress | null): string => {
+    if (progress?.phase === 'verify') return t('settings.google.install.verifying', { defaultValue: '正在校验文件完整性…' });
+    if (progress?.phase === 'extract') return t('settings.google.install.extracting', { defaultValue: '正在安装…' });
+    if (progress?.total) {
+      const percent = Math.min(100, Math.floor((progress.received / progress.total) * 100));
+      return t('settings.google.install.downloadingPercent', { percent, defaultValue: '正在下载 Google Workspace CLI…{{percent}}%' });
+    }
+    return t('settings.google.install.downloading', { defaultValue: '正在下载 Google Workspace CLI…' });
+  };
 
   return (
     <div className="max-expand-settings-section">
@@ -82,9 +175,8 @@ export function GoogleSettingsSection(): ReactElement {
               <button
                 type="button"
                 className="settings-user-secondary-btn"
-                onClick={() => {
-                  window.api.googleOpenLogin().then(setLoginResult).catch(() => {});
-                }}
+                disabled={install.state === 'running'}
+                onClick={handleLogin}
               >
                 {t('settings.google.login', { defaultValue: '登录 Google' })}
               </button>
@@ -97,14 +189,31 @@ export function GoogleSettingsSection(): ReactElement {
                 {t('settings.google.recheck', { defaultValue: '重新检查' })}
               </button>
             </div>
-            {loginResult === 'missing' && (
-              <div className="settings-field-hint">{t('settings.google.loginMissing', { defaultValue: '未找到 gws。请先执行 npm install -g @googleworkspace/cli 安装命令行工具。' })}</div>
+            {loginResult === 'unsupported' && (
+              <div className="settings-field-hint">{t('settings.google.loginUnsupported', { defaultValue: '当前系统请在终端执行 gws auth login 登录。' })}</div>
             )}
             <div className="settings-field-hint">{statusText[status]}</div>
+            {status === 'notLoggedIn' && !clientConfigured && (
+              <div className="settings-field-hint">{t('settings.google.clientMissing', { defaultValue: 'gws 尚未配置 OAuth 客户端，登录会失败。请把另一台电脑的 ~/.config/gws/client_secret.json 复制到本机相同位置，或执行 gws auth setup。' })}</div>
+            )}
+            {install.state === 'running' && (
+              <div className="settings-field-hint" role="status">{progressText(install.progress)}</div>
+            )}
+            {install.state === 'failed' && (
+              <div className="settings-card-inline-row" role="alert">
+                <span className="settings-field-hint">
+                  {t(INSTALL_ERROR_KEYS[install.code])}
+                  {install.detail ? ` (${install.detail})` : ''}
+                </span>
+                <button type="button" className="settings-user-secondary-btn" onClick={startInstall}>
+                  {t('settings.google.install.retry', { defaultValue: '重试' })}
+                </button>
+              </div>
+            )}
           </div>
 
-          <GmailReminderCard />
-          <GoogleCalendarSyncCard />
+          <GmailReminderCard key={installCount} />
+          <GoogleCalendarSyncCard key={installCount} />
         </div>
       </div>
     </div>
