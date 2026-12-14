@@ -54,6 +54,8 @@ const GWS_ARTIFACTS: Record<string, { artifact: string; binary: string }> = {
 const DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 /** 解压与试运行子进程的超时时间 */
 const PROCESS_TIMEOUT_MS = 60_000;
+/** Windows STATUS_DLL_NOT_FOUND：官方 gws.exe 依赖 VCRUNTIME140.dll，未安装 VC++ 运行库时以此退出码立即退出 */
+const WIN_DLL_NOT_FOUND_EXIT_CODE = 0xC0000135;
 
 /** 安装失败的类型化错误，detail 只含状态码或退出码等排查信息 */
 export class GwsInstallError extends Error {
@@ -126,6 +128,18 @@ async function download(
     const chunks: Buffer[] = [];
     let received = 0;
     const reader = response.body.getReader();
+    // 超时中止时主动取消读取，防止 fetch 实现不把中止信号传给响应体而让 read() 永远挂起。
+    const cancelReader = async (): Promise<void> => {
+      try {
+        await reader.cancel();
+      } catch {
+        // 流已结束或已出错时取消会失败，读取循环会自行处理，这里无需再报错。
+      }
+    };
+    controller.signal.addEventListener('abort', () => {
+      // eslint-disable-next-line @typescript-eslint/no-floating-promises -- cancelReader 内部已捕获异常
+      cancelReader();
+    });
     for (;;) {
       // eslint-disable-next-line no-await-in-loop -- 流式读取必须逐块等待，才能上报进度并重置空闲计时器
       const { done, value } = await reader.read();
@@ -135,6 +149,8 @@ async function download(
       received += value.byteLength;
       onChunk?.(received, total);
     }
+    // cancel() 会让 read() 以 done 结束，此时内容不完整，必须按超时处理。
+    if (controller.signal.aborted) throw new GwsInstallError('network', 'download timed out');
     return Buffer.concat(chunks);
   } catch (error) {
     if (error instanceof GwsInstallError) throw error;
@@ -149,7 +165,7 @@ async function download(
  * @param command - 可执行文件
  * @param args - 参数数组
  * @returns 退出码为 0 时完成
- * @throws Error 启动失败、超时或非 0 退出时抛出，message 带 stderr 末尾以便排查
+ * @throws Error 启动失败、超时或非 0 退出时抛出，message 带 stderr 末尾以便排查；非 0 退出时附带 exitCode
  */
 function runProcess(command: string, args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -176,7 +192,8 @@ function runProcess(command: string, args: string[]): Promise<void> {
       else if (signal) finish(new Error(`${command} terminated by ${signal}`));
       else {
         const detail = stderr.trim().slice(-300);
-        finish(new Error(detail ? `${command} exited with code ${code}: ${detail}` : `${command} exited with code ${code}`));
+        const message = detail ? `${command} exited with code ${code}: ${detail}` : `${command} exited with code ${code}`;
+        finish(Object.assign(new Error(message), { exitCode: code }));
       }
     });
   });
@@ -207,7 +224,7 @@ function extract(archive: string, dest: string): Promise<void> {
  * @description 先解压到临时目录并试运行 `gws --version`，成功后才替换 <dir>/bin，失败不会破坏已有安装。
  * @param options - 安装目录、fetch 实现与进度回调
  * @returns 安装后的可执行文件路径
- * @throws GwsInstallError 平台不支持、下载失败、校验失败、解压失败或无法运行时抛出
+ * @throws GwsInstallError 平台不支持、下载失败、校验失败、解压失败、缺少 VC++ 运行库或无法运行时抛出
  */
 export async function installGws(options: InstallGwsOptions): Promise<string> {
   const platform = options.platform ?? process.platform;
@@ -250,6 +267,9 @@ export async function installGws(options: InstallGwsOptions): Promise<string> {
     try {
       await runProcess(stagedBinary, ['--version']);
     } catch (error) {
+      if (platform === 'win32' && (error as { exitCode?: number }).exitCode === WIN_DLL_NOT_FOUND_EXIT_CODE) {
+        throw new GwsInstallError('runtime', 'gws.exe needs the Microsoft Visual C++ Redistributable (VCRUNTIME140.dll)');
+      }
       throw new GwsInstallError('verify', error instanceof Error ? error.message : 'gws could not run');
     }
     writeFileSync(join(unpacked, '.version'), GWS_VERSION);

@@ -183,6 +183,29 @@ describe('installGws', () => {
     await assertion;
   });
 
+  it('times out a response body that stalls and ignores the abort signal', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+      },
+    });
+    const fetch = vi.fn(() => Promise.resolve(new Response(body)));
+
+    const pending = installGws({ dir, fetch, platform: 'win32', arch: 'x64' });
+    const assertion = expect(pending).rejects.toEqual(new GwsInstallError('network', 'download timed out'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await assertion;
+  });
+
+  it('reports a missing Visual C++ runtime on Windows instead of a generic verify failure', async () => {
+    behaviors = [{ writeBinary: 'gws.exe' }, { code: 0xC0000135 }];
+
+    await expect(installGws({ dir, fetch: fakeFetch(), platform: 'win32', arch: 'x64' }))
+      .rejects.toMatchObject({ code: 'runtime' });
+    expect(existsSync(join(dir, 'bin'))).toBe(false);
+  });
+
   it('surfaces the extractor stderr and keeps an existing install when unpacking fails', async () => {
     mkdirSync(join(dir, 'bin'));
     writeFileSync(join(dir, 'bin', 'gws.exe'), 'old');

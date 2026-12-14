@@ -29,9 +29,9 @@ export const GWS_INSTALL_PROGRESS_CHANNEL = 'google:gws-install-progress';
 
 /**
  * 安装失败类别：unsupported 当前平台没有官方构建；network 下载失败或超时；
- * checksum 校验和不匹配；extract 解压失败；verify 安装后无法运行；unknown 其他错误（如目录无写权限）
+ * checksum 校验和不匹配；extract 解压失败；runtime Windows 缺少 VC++ 运行库；verify 安装后无法运行；unknown 其他错误（如目录无写权限）
  */
-export type GwsInstallErrorCode = 'unsupported' | 'network' | 'checksum' | 'extract' | 'verify' | 'unknown';
+export type GwsInstallErrorCode = 'unsupported' | 'network' | 'checksum' | 'extract' | 'runtime' | 'verify' | 'unknown';
 
 /** 安装阶段：download 下载压缩包；verify 校验 SHA-256；extract 解压并试运行 */
 export type GwsInstallPhase = 'download' | 'verify' | 'extract';

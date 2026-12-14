@@ -2784,6 +2784,7 @@
           "network": "Could not download Google Workspace CLI. Check your network and try again.",
           "checksum": "The downloaded file failed its integrity check, so it was not installed. Please try again.",
           "extract": "Could not unpack Google Workspace CLI. Please try again.",
+          "runtime": "Google Workspace CLI needs the Microsoft Visual C++ Redistributable (x64). Install it from https://aka.ms/vs/17/release/vc_redist.x64.exe, then press Retry.",
           "verify": "Google Workspace CLI was installed but does not run. Try again or install it manually.",
           "unknown": "Could not install Google Workspace CLI. Please try again."
         }

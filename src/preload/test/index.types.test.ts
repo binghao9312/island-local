@@ -32,6 +32,7 @@ import type {} from '../index.d.ts';
 import type { ElectronAPI } from '@electron-toolkit/preload';
 import type { TrayMenuAction, TrayMenuState } from '../../shared/trayMenu';
 import type { GmailNewMailPayload, GmailReminderStatus } from '../../shared/gmailReminderTypes';
+import type { GwsInstallResult } from '../../shared/gwsInstallTypes';
 import type { DiscordNotificationPayload } from '../../shared/discordNotificationTypes';
 import type {
   AcpEvent,
@@ -281,6 +282,7 @@ interface ExpectedApi {
   gmailRemindersEnabledSet: (enabled: boolean) => Promise<boolean>;
   gmailCheckNow: () => Promise<GmailReminderStatus>;
   googleOpenLogin: () => Promise<'opened' | 'missing' | 'unsupported'>;
+  googleInstallGws: () => Promise<GwsInstallResult>;
   gmailStatusGet: () => Promise<GmailReminderStatus>;
   onGmailNewMail: (callback: (data: GmailNewMailPayload) => void) => () => void;
   onDiscordNotification: (callback: (data: DiscordNotificationPayload) => void) => () => void;

@@ -47,6 +47,7 @@ const INSTALL_ERROR_KEYS: Record<GwsInstallErrorCode, string> = {
   network: 'settings.google.install.failed.network',
   checksum: 'settings.google.install.failed.checksum',
   extract: 'settings.google.install.failed.extract',
+  runtime: 'settings.google.install.failed.runtime',
   verify: 'settings.google.install.failed.verify',
   unknown: 'settings.google.install.failed.unknown',
 };
@@ -89,22 +90,27 @@ export function GoogleSettingsSection(): ReactElement {
     const requestId = statusRequestIdRef.current + 1;
     statusRequestIdRef.current = requestId;
     setStatus('checking');
-    window.api.gcalStatus().then((result) => {
-      if (!mountedRef.current || statusRequestIdRef.current !== requestId) return;
-      setClientConfigured(!result.ok || result.data.clientConfigured !== false);
-      if (!result.ok) setStatus('error');
-      else if (!result.data.available) setStatus('missing');
-      else {
-        setStatus(result.data.loggedIn ? 'loggedIn' : 'notLoggedIn');
-        if (!installingRef.current) {
-          latestProgressRef.current = null;
-          setInstall((current) => (current.state === 'idle' ? current : { state: 'idle' }));
+    const run = async (): Promise<void> => {
+      try {
+        const result = await window.api.gcalStatus();
+        if (!mountedRef.current || statusRequestIdRef.current !== requestId) return;
+        setClientConfigured(!result.ok || result.data.clientConfigured !== false);
+        if (!result.ok) setStatus('error');
+        else if (!result.data.available) setStatus('missing');
+        else {
+          setStatus(result.data.loggedIn ? 'loggedIn' : 'notLoggedIn');
+          if (!installingRef.current) {
+            latestProgressRef.current = null;
+            setInstall((current) => (current.state === 'idle' ? current : { state: 'idle' }));
+          }
         }
+      } catch {
+        if (!mountedRef.current || statusRequestIdRef.current !== requestId) return;
+        setStatus('error');
       }
-    }).catch(() => {
-      if (!mountedRef.current || statusRequestIdRef.current !== requestId) return;
-      setStatus('error');
-    });
+    };
+    // eslint-disable-next-line @typescript-eslint/no-floating-promises -- 查询异常已在 run 内捕获并写入错误态
+    run();
   }, []);
 
   /** 下载并安装 gws；成功后重新检查状态，失败时保留原因供重试 */
@@ -174,7 +180,7 @@ export function GoogleSettingsSection(): ReactElement {
       if (channel !== GWS_INSTALL_PROGRESS_CHANNEL || !mountedRef.current) return;
       const progress = value as GwsInstallProgress;
       latestProgressRef.current = progress;
-      setInstall((current) => (current.state === 'running' ? { state: 'running', progress } : current));
+      setInstall((current) => (current.state === 'running' ? { progress, state: 'running' } : current));
     });
     return () => {
       unsubscribe?.();

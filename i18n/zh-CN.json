@@ -2784,6 +2784,7 @@
           "network": "下载 Google Workspace CLI 失败，请检查网络后重试。",
           "checksum": "下载的文件校验失败，已停止安装，请重试。",
           "extract": "解压 Google Workspace CLI 失败，请重试。",
+          "runtime": "Google Workspace CLI 需要 Microsoft Visual C++ 运行库（x64）。请从 https://aka.ms/vs/17/release/vc_redist.x64.exe 下载安装后点击重试。",
           "verify": "Google Workspace CLI 安装后无法运行，请重试或手动安装。",
           "unknown": "安装 Google Workspace CLI 失败，请重试。"
         }

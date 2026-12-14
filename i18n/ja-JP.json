@@ -2784,6 +2784,7 @@
           "network": "Google Workspace CLI をダウンロードできませんでした。ネットワークを確認して再試行してください。",
           "checksum": "ダウンロードしたファイルの検証に失敗したため、インストールを中止しました。再試行してください。",
           "extract": "Google Workspace CLI を展開できませんでした。再試行してください。",
+          "runtime": "Google Workspace CLI には Microsoft Visual C++ 再頒布可能パッケージ（x64）が必要です。https://aka.ms/vs/17/release/vc_redist.x64.exe からインストールしてから再試行してください。",
           "verify": "Google Workspace CLI をインストールしましたが実行できません。再試行するか手動でインストールしてください。",
           "unknown": "Google Workspace CLI をインストールできませんでした。再試行してください。"
         }
