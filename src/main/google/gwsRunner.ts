@@ -29,6 +29,7 @@ import { existsSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import { delimiter, join } from 'path';
 import { managedGwsBinaryPath } from './gwsInstaller';
+import { ensureGwsInstalled } from './gwsInstallManager';
 
 /** gws 失败分类：missing 未找到可执行文件；not-logged-in 未认证；network 网络失败或超时；error 其他 */
 export type GwsErrorKind = 'missing' | 'not-logged-in' | 'network' | 'error';
@@ -102,6 +103,18 @@ export function resolveGwsBinary(): string | null {
 }
 
 /**
+ * 解析 gws 可执行文件；找不到时加入或启动唯一一次自动安装，完成后再解析一次。
+ * @description 安装失败或处于失败冷却期时返回 null，由调用方按"未找到 gws"处理，不会抛出原始 spawn 错误。
+ * @returns 可执行文件的绝对路径；仍不可用时返回 null
+ */
+export async function resolveOrInstallGws(): Promise<string | null> {
+  const found = resolveGwsBinary();
+  if (found) return found;
+  await ensureGwsInstalled();
+  return resolveGwsBinary();
+}
+
+/**
  * 将 gws 的 stderr 归类为认证或网络问题，无法识别时归为 error。
  * @param stderr - gws 进程的标准错误输出（仅用于分类，不会外传）
  * @returns 失败分类
@@ -113,16 +126,13 @@ function classifyStderr(stderr: string): GwsErrorKind {
 }
 
 /**
- * 以参数数组直接启动 gws（不经过 shell），并解析其 JSON 输出。
- * @description gws 可能在 JSON 前输出 "Using keyring backend" 等提示行，解析前会跳过第一个 "{" 之前的内容。
- * @param args - gws 子命令与参数，例如 ['gmail', 'users', 'messages', 'list', '--params', '{...}']
+ * 启动指定的 gws 可执行文件并解析 JSON 输出
+ * @param bin - gws 可执行文件路径
+ * @param args - gws 子命令与参数
  * @returns 解析后的 JSON 值
- * @throws GwsError 找不到 gws、认证失败、网络失败、超时或输出无法解析
+ * @throws GwsError 认证失败、网络失败、超时或输出无法解析
  */
-export function runGws(args: string[]): Promise<unknown> {
-  const bin = resolveGwsBinary();
-  if (!bin) return Promise.reject(new GwsError('missing', 'gws executable not found'));
-
+function spawnGws(bin: string, args: string[]): Promise<unknown> {
   return new Promise((resolve, reject) => {
     let stdout = '';
     let stderr = '';
@@ -164,6 +174,31 @@ export function runGws(args: string[]): Promise<unknown> {
       }
     });
   });
+}
+
+/**
+ * gws 缺失时等待自动安装，再启动 gws
+ * @param args - gws 子命令与参数
+ * @returns 解析后的 JSON 值
+ * @throws GwsError 安装失败或冷却期内仍找不到 gws 时为 missing，其余同 runGws
+ */
+async function installThenRunGws(args: string[]): Promise<unknown> {
+  const bin = await resolveOrInstallGws();
+  if (!bin) throw new GwsError('missing', 'gws executable not found');
+  return spawnGws(bin, args);
+}
+
+/**
+ * 以参数数组直接启动 gws（不经过 shell），并解析其 JSON 输出。
+ * @description 找到 gws 时同步启动；找不到时先加入或启动唯一一次自动安装。
+ * gws 可能在 JSON 前输出 "Using keyring backend" 等提示行，解析前会跳过第一个 "{" 之前的内容。
+ * @param args - gws 子命令与参数，例如 ['gmail', 'users', 'messages', 'list', '--params', '{...}']
+ * @returns 解析后的 JSON 值
+ * @throws GwsError 找不到 gws（含自动安装失败）、认证失败、网络失败、超时或输出无法解析
+ */
+export function runGws(args: string[]): Promise<unknown> {
+  const found = resolveGwsBinary();
+  return found ? spawnGws(found, args) : installThenRunGws(args);
 }
 
 /** 打开 gws 登录终端的结果：opened 已打开；missing 未找到 gws；unsupported 当前平台不支持 */

@@ -25,7 +25,8 @@
  */
 
 import { spawn } from 'child_process';
-import { resolveGwsBinary } from '../google/gwsRunner';
+import { waitForGwsInstall } from '../google/gwsInstallManager';
+import { resolveGwsBinary, resolveOrInstallGws } from '../google/gwsRunner';
 import type {
   GoogleCalendarErrorCode,
   GoogleCalendarEvent,
@@ -88,14 +89,14 @@ function classifyFailure(output: string): GoogleCalendarErrorCode {
 
 /**
  * 以无 shell 方式执行 gws 并解析输出的 JSON
- * @description gws 可能在 JSON 之前输出 "Using keyring backend" 等提示行，因此从第一个 { 或 [ 开始解析；
+ * @description 找不到 gws 时先加入或启动唯一一次自动安装，失败时报告 gws-missing。gws 可能在 JSON 之前输出 "Using keyring backend" 等提示行，因此从第一个 { 或 [ 开始解析；
  * 空输出（如删除成功）解析为 null。
  * @param args - gws 子命令与参数数组
  * @returns 解析后的 JSON 值，空输出时为 null
  */
-function runGws(args: string[]): Promise<unknown> {
-  const bin = resolveGwsBinary();
-  if (!bin) return Promise.reject(new GoogleCalendarError('gws-missing', 'gws CLI was not found'));
+async function runGws(args: string[]): Promise<unknown> {
+  const bin = await resolveOrInstallGws();
+  if (!bin) throw new GoogleCalendarError('gws-missing', 'gws CLI was not found');
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       windowsHide: true,
@@ -240,11 +241,14 @@ export function buildEventBody(input: GoogleCalendarEventInput): Record<string, 
 
 /**
  * 查询 gws 的登录状态
- * @description gws 未找到时直接返回 available=false，不启动子进程；gws 报告未配置 OAuth 客户端时附带 clientConfigured=false。
+ * @description gws 未找到时等待进行中的自动安装（不会主动开始安装），仍未找到则直接返回 available=false，不启动子进程；gws 报告未配置 OAuth 客户端时附带 clientConfigured=false。
  * @returns 可用性与登录状态
  */
 export async function getGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
-  if (!resolveGwsBinary()) return { available: false, loggedIn: false };
+  if (!resolveGwsBinary()) {
+    await waitForGwsInstall();
+    if (!resolveGwsBinary()) return { available: false, loggedIn: false };
+  }
   try {
     const data = await runGws(['auth', 'status']);
     // 新电脑上 gws 没有 OAuth 客户端（client_secret.json）时 `gws auth login` 会直接失败，需要单独提示。

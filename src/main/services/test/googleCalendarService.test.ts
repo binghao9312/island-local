@@ -38,6 +38,7 @@ import {
   removeGoogleCalendarEvent,
   updateGoogleCalendarEvent,
 } from '../googleCalendarService';
+import { configureGwsInstall, ensureGwsInstalled } from '../../google/gwsInstallManager';
 
 vi.mock('child_process', () => ({ spawn: vi.fn() }));
 vi.mock('fs', () => ({ existsSync: vi.fn(), readFileSync: vi.fn() }));
@@ -136,6 +137,34 @@ describe('googleCalendarService', () => {
 
     await expect(getGoogleCalendarStatus()).resolves.toEqual({ available: false, loggedIn: false });
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('waits for an install in progress before reporting status, without starting one itself', async () => {
+    vi.mocked(existsSync).mockReturnValue(false);
+    vi.mocked(readFileSync).mockImplementation(() => { throw new Error('missing'); });
+    let finish: () => void = () => {};
+    const install = vi.fn(() => new Promise<string>((resolve) => {
+      finish = () => {
+        vi.mocked(existsSync).mockImplementation((path) => path === GWS_PATH);
+        vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ mcpServers: { 'google-workspace': { env: { GWS_BIN: GWS_PATH } } } }));
+        resolve(GWS_PATH);
+      };
+    }));
+    configureGwsInstall({ install, broadcastProgress: vi.fn() });
+
+    try {
+      await expect(getGoogleCalendarStatus()).resolves.toEqual({ available: false, loggedIn: false });
+      expect(install).not.toHaveBeenCalled();
+
+      const installing = ensureGwsInstalled();
+      nextSpawn({ stdout: '{"token_valid": true}' });
+      const status = getGoogleCalendarStatus();
+      finish();
+      await installing;
+      await expect(status).resolves.toEqual({ available: true, loggedIn: true });
+    } finally {
+      configureGwsInstall(null);
+    }
   });
 
   it('maps an expired token during auth status to not logged in', async () => {

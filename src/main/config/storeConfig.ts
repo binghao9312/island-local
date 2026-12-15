@@ -194,6 +194,9 @@ export const LYRICS_IDLE_DISPLAY_ENABLED_STORE_KEY = 'lyrics-idle-display-enable
 /** Gmail 新邮件提醒开关存储键名 */
 export const GMAIL_REMINDERS_ENABLED_STORE_KEY = 'gmail-reminders-enabled';
 
+/** Google 日历同步开关存储键名，须与渲染进程 useGoogleCalendar 中的 GOOGLE_CALENDAR_SYNC_STORE_KEY 一致 */
+export const GOOGLE_CALENDAR_SYNC_STORE_KEY = 'google-calendar-sync';
+
 /** SMTC 取消订阅时间存储键名 */
 export const SMTC_UNSUBSCRIBE_MS_STORE_KEY = 'music-smtc-unsubscribe-ms';
 

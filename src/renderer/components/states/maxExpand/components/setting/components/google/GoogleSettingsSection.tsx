@@ -113,15 +113,19 @@ export function GoogleSettingsSection(): ReactElement {
     run();
   }, []);
 
-  /** 下载并安装 gws；成功后重新检查状态，失败时保留原因供重试 */
-  const startInstall = useCallback((initialProgress: GwsInstallProgress | null = null): void => {
+  /**
+   * 下载并安装 gws；成功后重新检查状态，失败时保留原因供重试
+   * @param initialProgress - 已收到的进度，用于加入进行中的安装时立即显示
+   * @param force - 用户主动操作时为 true；自动触发时复用后台安装的结果或冷却期内的失败
+   */
+  const startInstall = useCallback((initialProgress: GwsInstallProgress | null = null, force = false): void => {
     if (installingRef.current) return;
     installingRef.current = true;
     latestProgressRef.current = initialProgress;
     const run = async (): Promise<void> => {
       setInstall({ state: 'running', progress: initialProgress });
       try {
-        const result = await window.api.googleInstallGws();
+        const result = await window.api.googleInstallGws(force);
         if (!mountedRef.current) return;
         if (!result.ok) {
           setInstall({ state: 'failed', code: result.code, detail: result.detail });
@@ -150,7 +154,7 @@ export function GoogleSettingsSection(): ReactElement {
         const result = await window.api.googleOpenLogin();
         if (!mountedRef.current) return;
         setLoginResult(result);
-        if (result === 'missing') startInstall(latestProgressRef.current);
+        if (result === 'missing') startInstall(latestProgressRef.current, true);
       } catch {
         if (mountedRef.current) setStatus('error');
       }
@@ -159,9 +163,9 @@ export function GoogleSettingsSection(): ReactElement {
     run();
   }, [startInstall]);
 
-  /** 手动重试安装 gws（避免把按钮点击事件传入 startInstall） */
+  /** 手动重试安装 gws（避免把按钮点击事件传入 startInstall），跳过自动安装失败后的冷却 */
   const handleRetryInstall = useCallback((): void => {
-    startInstall();
+    startInstall(null, true);
   }, [startInstall]);
 
   useEffect(() => {

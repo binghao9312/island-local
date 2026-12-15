@@ -24,10 +24,12 @@
  * @author 鸡哥
  */
 
+import { homedir } from 'os';
 import { join } from 'path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GwsInstallError } from '../../../google/gwsInstaller';
-import { isGmailRemindersEnabled, registerGmailIpcHandlers } from '../gmail';
+import { configureGwsInstall } from '../../../google/gwsInstallManager';
+import { isGmailRemindersEnabled, isGoogleFeatureInUse, registerGmailIpcHandlers } from '../gmail';
 import type { GmailReminderStatus } from '../../../../shared/gmailReminderTypes';
 import type { GwsInstallProgress } from '../../../../shared/gwsInstallTypes';
 
@@ -88,7 +90,8 @@ beforeEach(() => {
   service.checkNow.mockClear();
   installGws.mockReset().mockResolvedValue('C:\\app\\gws\\bin\\gws.exe');
   broadcastInstallProgress.mockReset();
-  registerGmailIpcHandlers({ service, installGws, broadcastInstallProgress, storeDir: STORE_DIR, enabledStoreKey: KEY });
+  configureGwsInstall({ install: installGws, broadcastProgress: broadcastInstallProgress, onInstalled: () => service.start() });
+  registerGmailIpcHandlers({ service, storeDir: STORE_DIR, enabledStoreKey: KEY });
 });
 
 describe('isGmailRemindersEnabled', () => {
@@ -204,12 +207,46 @@ describe('gws install IPC handler', () => {
     expect(service.start).not.toHaveBeenCalled();
   });
 
-  it('maps unexpected errors to unknown and allows a retry', async () => {
+  it('maps unexpected errors to unknown, reuses the failure for automatic calls and retries when forced', async () => {
     io.gwsFound.value = false;
     installGws.mockRejectedValueOnce(new Error('EPERM: operation not permitted'));
+    const failure = { ok: false, code: 'unknown', detail: 'EPERM: operation not permitted' };
 
-    await expect(invoke('google:install-gws')).resolves.toEqual({ ok: false, code: 'unknown', detail: 'EPERM: operation not permitted' });
-    await expect(invoke('google:install-gws')).resolves.toEqual({ ok: true });
+    await expect(invoke('google:install-gws')).resolves.toEqual(failure);
+    await expect(invoke('google:install-gws')).resolves.toEqual(failure);
+    expect(installGws).toHaveBeenCalledOnce();
+    await expect(invoke('google:install-gws', true)).resolves.toEqual({ ok: true });
     expect(installGws).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('isGoogleFeatureInUse', () => {
+  const keys = { gmail: KEY, calendar: 'google-calendar-sync' };
+  const gwsConfig = join(homedir(), '.config', 'gws');
+
+  it('is false for a user who never used Google features', () => {
+    expect(isGoogleFeatureInUse(STORE_DIR, keys)).toBe(false);
+  });
+
+  it('is true when Gmail reminders or calendar sync were explicitly turned on', () => {
+    io.files.set(FILE, 'true');
+    expect(isGoogleFeatureInUse(STORE_DIR, keys)).toBe(true);
+    io.files.clear();
+    io.files.set(join(STORE_DIR, 'google-calendar-sync.json'), 'true');
+    expect(isGoogleFeatureInUse(STORE_DIR, keys)).toBe(true);
+  });
+
+  it('ignores switches saved as off or unreadable', () => {
+    io.files.set(FILE, 'false');
+    io.files.set(join(STORE_DIR, 'google-calendar-sync.json'), '{broken');
+    expect(isGoogleFeatureInUse(STORE_DIR, keys)).toBe(false);
+  });
+
+  it('is true when gws already has an OAuth client or saved credentials', () => {
+    io.files.set(join(gwsConfig, 'client_secret.json'), '{}');
+    expect(isGoogleFeatureInUse(STORE_DIR, keys)).toBe(true);
+    io.files.clear();
+    io.files.set(join(gwsConfig, 'credentials.enc'), 'x');
+    expect(isGoogleFeatureInUse(STORE_DIR, keys)).toBe(true);
   });
 });

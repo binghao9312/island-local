@@ -59,9 +59,10 @@ import { handleAlbumMediaRequest } from './media/albumMedia';
 import { registerLogIpcHandlers } from './ipc/app/log';
 import { registerMusicIpcHandlers } from './ipc/media/music';
 import { createGmailReminderService } from './google/gmailService';
-import { setManagedGwsDir } from './google/gwsRunner';
+import { resolveGwsBinary, setManagedGwsDir } from './google/gwsRunner';
 import { installGws } from './google/gwsInstaller';
-import { isGmailRemindersEnabled, registerGmailIpcHandlers } from './ipc/google/gmail';
+import { configureGwsInstall, ensureGwsInstalled } from './google/gwsInstallManager';
+import { isGmailRemindersEnabled, isGoogleFeatureInUse, registerGmailIpcHandlers } from './ipc/google/gmail';
 import { registerHotkeyIpcHandlers } from './ipc/system/hotkey';
 import { registerIslandIpcHandlers } from './ipc/settings/island';
 import { registerHideProcessIpcHandlers } from './ipc/system/hideProcess';
@@ -109,7 +110,7 @@ import {
   LYRICS_KARAOKE_STORE_KEY, LYRICS_CLOCK_STORE_KEY,
   LYRICS_CALIBRATE_ENABLED_STORE_KEY, LYRICS_CALIBRATE_DELAY_STORE_KEY, LYRICS_FONT_SIZE_STORE_KEY,
   LYRICS_ENABLED_STORE_KEY, LYRICS_TRANSLATION_ENABLED_STORE_KEY, LYRICS_IDLE_DISPLAY_ENABLED_STORE_KEY,
-  GMAIL_REMINDERS_ENABLED_STORE_KEY,
+  GMAIL_REMINDERS_ENABLED_STORE_KEY, GOOGLE_CALENDAR_SYNC_STORE_KEY,
   SMTC_UNSUBSCRIBE_MS_STORE_KEY, HIDE_PROCESS_LIST_STORE_KEY,
   AUTO_HIDE_FULLSCREEN_WINDOWS_STORE_KEY,
   THEME_MODE_STORE_KEY, ISLAND_OPACITY_STORE_KEY,
@@ -146,6 +147,8 @@ import type { IslandPositionOffset } from './config/storeConfig';
 
 // 由构建配置固定；正式构建不能通过环境变量启用测试分支。
 const isE2E = process.env.EISLAND_E2E === '1';
+/** 启动后延迟检查 gws 的时间，避免与窗口初始化争抢资源 */
+const GWS_STARTUP_CHECK_DELAY_MS = 8_000;
 
 /** 影响托盘菜单内容的存储键，写入后需刷新托盘菜单 */
 const TRAY_MENU_STORE_KEYS = new Set([
@@ -590,14 +593,30 @@ function registerIpcHandlers(): void {
   // 电脑上没有 gws 时由 eIsland 自动安装到 userData/gws，查找顺序在系统安装之后。
   const gwsDir = join(app.getPath('userData'), 'gws');
   setManagedGwsDir(gwsDir);
+  // 启动检查、设置页与所有 gws 调用方共享同一次安装。
+  configureGwsInstall({
+    install: (onProgress) => installGws({ onProgress, dir: gwsDir, fetch: (url, init) => net.fetch(url, init) }),
+    broadcastProgress: (progress) => broadcastSettingChange(-1, GWS_INSTALL_PROGRESS_CHANNEL, progress),
+    // 未保存开关时提醒默认跟随 gws 是否可用，安装完成后无需重启即可开始轮询。
+    onInstalled: () => {
+      if (!isE2E && isGmailRemindersEnabled(storeDir, GMAIL_REMINDERS_ENABLED_STORE_KEY)) gmailReminderService.start();
+    },
+  });
   registerGmailIpcHandlers({
     storeDir,
     enabledStoreKey: GMAIL_REMINDERS_ENABLED_STORE_KEY,
     service: gmailReminderService,
-    installGws: (onProgress) => installGws({ onProgress, dir: gwsDir, fetch: (url, init) => net.fetch(url, init) }),
-    broadcastInstallProgress: (progress) => broadcastSettingChange(-1, GWS_INSTALL_PROGRESS_CHANNEL, progress),
   });
   if (!isE2E && isGmailRemindersEnabled(storeDir, GMAIL_REMINDERS_ENABLED_STORE_KEY)) gmailReminderService.start();
+  // 启动后稍等再检查 gws，不阻塞窗口显示；只为用过 Google 功能的用户自动安装。
+  if (!isE2E) {
+    setTimeout(() => {
+      const keys = { gmail: GMAIL_REMINDERS_ENABLED_STORE_KEY, calendar: GOOGLE_CALENDAR_SYNC_STORE_KEY };
+      if (resolveGwsBinary() || !isGoogleFeatureInUse(storeDir, keys)) return;
+      // eslint-disable-next-line @typescript-eslint/no-floating-promises -- ensureGwsInstalled 不会拒绝，失败已转换为结果并记录日志
+      ensureGwsInstalled();
+    }, GWS_STARTUP_CHECK_DELAY_MS);
+  }
 
   // ===== 歌曲设置 IPC =====
 

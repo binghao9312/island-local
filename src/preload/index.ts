@@ -1592,9 +1592,10 @@ const api = {
   },
   /**
    * 未找到 gws 时下载官方 Google Workspace CLI 到应用目录；进度通过设置变更频道广播
+   * @param force - 用户主动重试时为 true，跳过上次自动安装失败后的冷却
    * @returns 安装结果，失败时携带错误类别
    */
-  googleInstallGws: (): Promise<GwsInstallResult> => ipcRenderer.invoke('google:install-gws'),
+  googleInstallGws: (force?: boolean): Promise<GwsInstallResult> => ipcRenderer.invoke('google:install-gws', force),
   /**
    * 获取 Gmail 提醒的最近状态
    * @returns 当前状态

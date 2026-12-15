@@ -28,6 +28,7 @@ import { EventEmitter } from 'events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GwsError, openGwsLoginTerminal, resolveGwsBinary, runGws, setManagedGwsDir } from '../gwsRunner';
 import { managedGwsBinaryPath } from '../gwsInstaller';
+import { configureGwsInstall } from '../gwsInstallManager';
 
 const io = vi.hoisted(() => ({
   spawn: vi.fn(),
@@ -142,6 +143,41 @@ describe('runGws', () => {
     io.existsSync.mockReturnValue(false);
     await expect(runGws(['gmail'])).rejects.toMatchObject({ kind: 'missing' });
     expect(io.spawn).not.toHaveBeenCalled();
+  });
+
+  it('waits for the shared auto-install when gws is missing and then runs the installed copy', async () => {
+    const installed = managedGwsBinaryPath('C:\\app\\gws', 'win32');
+    let present = false;
+    io.existsSync.mockImplementation((path) => present && path === installed);
+    setManagedGwsDir('C:\\app\\gws');
+    const install = vi.fn(() => {
+      present = true;
+      return Promise.resolve(installed);
+    });
+    configureGwsInstall({ install, broadcastProgress: vi.fn() });
+
+    try {
+      const pending = runGws(['gmail']);
+      await vi.waitFor(() => expect(io.spawn).toHaveBeenCalledWith(installed, ['gmail'], expect.anything()));
+      child.stdout.emit('data', Buffer.from('{"ok":1}'));
+      child.emit('close', 0);
+      await expect(pending).resolves.toEqual({ ok: 1 });
+      expect(install).toHaveBeenCalledOnce();
+    } finally {
+      configureGwsInstall(null);
+    }
+  });
+
+  it('reports missing instead of a raw spawn error when the auto-install fails', async () => {
+    io.existsSync.mockReturnValue(false);
+    configureGwsInstall({ install: () => Promise.reject(new Error('offline')), broadcastProgress: vi.fn() });
+
+    try {
+      await expect(runGws(['gmail'])).rejects.toMatchObject({ kind: 'missing' });
+      expect(io.spawn).not.toHaveBeenCalled();
+    } finally {
+      configureGwsInstall(null);
+    }
   });
 
   it('spawns the binary without a shell and with a hidden window', () => {

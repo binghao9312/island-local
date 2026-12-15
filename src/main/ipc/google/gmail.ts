@@ -20,27 +20,24 @@
 
 /**
  * @file gmail.ts
- * @description Gmail 新邮件提醒 IPC 处理器：开关持久化、立即检查与状态查询；以及 gws 登录与自动安装
+ * @description Gmail 新邮件提醒 IPC 处理器：开关持久化、立即检查与状态查询；以及 gws 登录、自动安装与启动时是否需要安装的判断
  * @author 鸡哥
  */
 
 import { ipcMain } from 'electron';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
+import { homedir } from 'os';
 import { join } from 'path';
+import { ensureGwsInstalled } from '../../google/gwsInstallManager';
 import { openGwsLoginTerminal, resolveGwsBinary } from '../../google/gwsRunner';
-import { GwsInstallError } from '../../google/gwsInstaller';
 import type { GmailReminderService } from '../../google/gmailService';
-import type { GwsInstallProgress, GwsInstallResult } from '../../../shared/gwsInstallTypes';
+import type { GwsInstallResult } from '../../../shared/gwsInstallTypes';
 
 /** Gmail 新邮件提醒 IPC 注册依赖 */
 interface RegisterGmailIpcHandlersOptions {
   storeDir: string;
   enabledStoreKey: string;
   service: GmailReminderService;
-  /** 把 gws 安装到自管目录并返回可执行文件路径；失败时抛出 GwsInstallError */
-  installGws: (onProgress: (progress: GwsInstallProgress) => void) => Promise<string>;
-  /** 向所有窗口广播安装进度 */
-  broadcastInstallProgress: (progress: GwsInstallProgress) => void;
 }
 
 /**
@@ -58,6 +55,36 @@ export function isGmailRemindersEnabled(storeDir: string, enabledStoreKey: strin
   } catch {
     return resolveGwsBinary() !== null;
   }
+}
+
+/**
+ * 读取存储中明确保存的布尔开关
+ * @param filePath - 存储文件路径
+ * @returns 保存为 true 时返回 true；未保存、读取失败或其他值返回 false
+ */
+function readStoredTrue(filePath: string): boolean {
+  try {
+    return existsSync(filePath) && JSON.parse(readFileSync(filePath, 'utf-8')) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 判断用户是否使用过 Google 功能，用于决定启动时是否自动安装 gws。
+ * @description 明确开启了 Gmail 提醒或 Google 日历同步，或 gws 配置目录（~/.config/gws）中已有 OAuth 客户端或登录凭据时为 true。
+ * 从未使用 Google 功能的用户不会在启动时下载任何东西。
+ * @param storeDir - 存储目录
+ * @param storeKeys - Gmail 提醒与 Google 日历同步开关的存储键名
+ * @param storeKeys.gmail - Gmail 提醒开关的存储键名
+ * @param storeKeys.calendar - Google 日历同步开关的存储键名
+ * @returns 是否应在缺少 gws 时于启动时自动安装
+ */
+export function isGoogleFeatureInUse(storeDir: string, storeKeys: { gmail: string; calendar: string }): boolean {
+  if (readStoredTrue(join(storeDir, `${storeKeys.gmail}.json`))) return true;
+  if (readStoredTrue(join(storeDir, `${storeKeys.calendar}.json`))) return true;
+  const configDir = join(homedir(), '.config', 'gws');
+  return ['client_secret.json', 'credentials.enc', 'credentials.json'].some((name) => existsSync(join(configDir, name)));
 }
 
 /**
@@ -86,38 +113,9 @@ export function registerGmailIpcHandlers(options: RegisterGmailIpcHandlersOption
 
   ipcMain.handle('google:open-login', () => openGwsLoginTerminal());
 
-  /** 进行中的安装；多个窗口或重复点击共享同一次安装 */
-  let installing: Promise<GwsInstallResult> | null = null;
-  /** 最近一次安装进度；窗口重挂载或第二个窗口加入时补发当前阶段 */
-  let lastProgress: GwsInstallProgress | null = null;
-
-  /**
-   * 执行一次安装并把异常转换为结果结构，结束后清空进行中标记以便重试
-   * @returns 安装结果
-   */
-  const runInstall = async (): Promise<GwsInstallResult> => {
-    try {
-      await options.installGws((progress) => {
-        lastProgress = progress;
-        options.broadcastInstallProgress(progress);
-      });
-    } catch (error) {
-      console.error('[gws] install failed:', error);
-      if (error instanceof GwsInstallError) return { ok: false, code: error.code, detail: error.message };
-      return { ok: false, code: 'unknown', detail: error instanceof Error ? error.message : 'install failed' };
-    } finally {
-      installing = null;
-      lastProgress = null;
-    }
-    // 未保存开关时提醒默认跟随 gws 是否可用，安装完成后无需重启即可开始轮询。
-    if (isGmailRemindersEnabled(options.storeDir, options.enabledStoreKey)) options.service.start();
-    return { ok: true };
-  };
-
-  ipcMain.handle('google:install-gws', (): Promise<GwsInstallResult> => {
+  // 设置页自动安装不强制，会复用后台安装的进行中结果或冷却期内的失败；重试按钮传 force=true。
+  ipcMain.handle('google:install-gws', (_event, force?: unknown): Promise<GwsInstallResult> => {
     if (resolveGwsBinary()) return Promise.resolve({ ok: true });
-    if (!installing) installing = runInstall();
-    else if (lastProgress) options.broadcastInstallProgress(lastProgress);
-    return installing;
+    return ensureGwsInstalled(force === true);
   });
 }

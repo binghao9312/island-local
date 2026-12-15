@@ -117,7 +117,7 @@ describe('GoogleSettingsSection', () => {
   it('installs gws automatically once when it is missing and shows download progress', async () => {
     await mountInstalling();
 
-    expect(api.googleInstallGws).toHaveBeenCalledOnce();
+    expect(api.googleInstallGws).toHaveBeenCalledExactlyOnceWith(false);
     expect(text(render(GoogleSettingsSection))).toContain('settings.google.install.downloading');
 
     api.progressListener?.('google:gws-install-progress', { phase: 'download', received: 50, total: 200 });
@@ -152,6 +152,18 @@ describe('GoogleSettingsSection', () => {
     (nodes(tree, 'button')[2].props.onClick as () => void)();
     await settle();
     expect(api.googleInstallGws).toHaveBeenCalledTimes(2);
+    expect(api.googleInstallGws).toHaveBeenLastCalledWith(true);
+  });
+
+  it('shows the Visual C++ runtime error from a failed background install with a retry button', async () => {
+    const finish = await mountInstalling();
+
+    finish({ ok: false, code: 'runtime', detail: 'gws.exe needs the Microsoft Visual C++ Redistributable (VCRUNTIME140.dll)' });
+    await settle();
+
+    const tree = render(GoogleSettingsSection);
+    expect(text(tree)).toContain('settings.google.install.failed.runtime');
+    expect(nodes(tree, 'button')).toHaveLength(3);
   });
 
   it('shows an error instead of hanging when the install bridge rejects', async () => {
